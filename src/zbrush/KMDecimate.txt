@@ -1,4 +1,4 @@
-// KM Decimate 0.8.0 - fast multi-threaded decimation (keeps polypaint, mask, UVs, polygroups; batch decimation)
+// KM Decimate 1.0.0 - fast multi-threaded decimation (keeps polypaint, mask, UVs, polygroups; batch decimation)
 // plus ZRemesh Project: keep the current state as history, ZRemesher to a target, subdivide, project the details back
 // ZBrush 2024 / 2026, ZScript only. Install: copy KMDecimate.txt and the KMDecimate folder into ZStartup\ZPlugs64.
 // ZBrush exports the subtool as GoZ, KMDecimate\KMDecimate.exe decimates it and writes a GoZ back, ZBrush imports it.
@@ -98,6 +98,15 @@
 [VarDef,kdAdv(8),0]
 [If,[FileExists,kdAdvPath],[VarLoad,kdAdv,kdAdvPath]]
 
+// Physical units, geometry checks, LOD and smart batch have independent settings.
+// 0 mm per exported unit, 1 wall mm, 2 surface mm, 3 contour, 4 audit, 5 repair,
+// 6 LOD count, 7 total batch target in 10k triangles, 8 active subtool weight
+[VarDef,kdProPath,"C:\Users\Public\KMDecimate\production.zvr"]
+[VarDef,kdPro(9),0]
+[VarSet,kdPro(0),1]
+[VarSet,kdPro(8),1]
+[If,[FileExists,kdProPath],[VarLoad,kdPro,kdProPath]]
+
 // ZBrush 2026 runs this whole script again before every button press, and redefining a switch or slider then
 // disables it and resets it to the value given in its definition. So: the slider values the user just set are read
 // back here, before the definitions; a switch never trusts its own on/off state (both of its commands mean "toggle");
@@ -109,14 +118,20 @@
 [VarDef,kdUpdZ,"C:\Users\Public\KMDecimate\work\update.zvr"]
 [VarDef,kdUpd(4),0]
 [VarSet,kdUpd(0),1]
-[VarSet,kdUpd(1),0]
-[VarSet,kdUpd(2),8]
+[VarSet,kdUpd(1),1]
+[VarSet,kdUpd(2),0]
 [VarSet,kdUpd(3),0]
 [If,[IExists,"Zplugin:KM Decimate:Percent"],[VarSet,kdSet(0),[IGet,"Zplugin:KM Decimate:Percent"]]]
 [If,[IExists,"Zplugin:KM Decimate:Color Detail"],[VarSet,kdSet3(1),[IGet,"Zplugin:KM Decimate:Color Detail"]]]
 [If,[IExists,"Zplugin:KM Decimate:Preset"],[VarSet,kdAdv(0),[IGet,"Zplugin:KM Decimate:Preset"]]]
 [If,[IExists,"Zplugin:KM Decimate:Max Travel"],[VarSet,kdAdv(5),[IGet,"Zplugin:KM Decimate:Max Travel"]]]
 [If,[IExists,"Zplugin:KM Decimate:Memory GiB"],[VarSet,kdAdv(6),[IGet,"Zplugin:KM Decimate:Memory GiB"]]]
+[If,[IExists,"Zplugin:KM Decimate:MM per Unit"],[VarSet,kdPro(0),[IGet,"Zplugin:KM Decimate:MM per Unit"]]]
+[If,[IExists,"Zplugin:KM Decimate:Wall mm"],[VarSet,kdPro(1),[IGet,"Zplugin:KM Decimate:Wall mm"]]]
+[If,[IExists,"Zplugin:KM Decimate:Surface mm"],[VarSet,kdPro(2),[IGet,"Zplugin:KM Decimate:Surface mm"]]]
+[If,[IExists,"Zplugin:KM Decimate:LOD Levels"],[VarSet,kdPro(6),[IGet,"Zplugin:KM Decimate:LOD Levels"]]]
+[If,[IExists,"Zplugin:KM Decimate:Batch Total"],[VarSet,kdPro(7),[IGet,"Zplugin:KM Decimate:Batch Total"]]]
+[If,[IExists,"Zplugin:KM Decimate:Active Weight"],[VarSet,kdPro(8),[IGet,"Zplugin:KM Decimate:Active Weight"]]]
 [If,[IExists,"Zplugin:KM Decimate:Target Polys"],[VarSet,kdSet2(0),[IGet,"Zplugin:KM Decimate:Target Polys"]]]
 [If,[IExists,"Zplugin:KM Decimate:SDiv Levels"],[VarSet,kdSet2(1),[IGet,"Zplugin:KM Decimate:SDiv Levels"]]]
 [If,[IExists,"Zplugin:KM Decimate:Target Faces"],[VarSet,kdSet2(2),[IGet,"Zplugin:KM Decimate:Target Faces"]]]
@@ -131,7 +146,9 @@
 //          7 target triangles (0 = use the percent; the remesh pre-decimation sets it)
 //          8 keep mask (1/0)  9 keep UVs (1/0)
 //          10 preset  11 extra protection bits  12 max travel  13 GPU experiment  14 memory budget in MiB
-[VarDef,kdJob(15),0]
+//          15 mm/unit 16 wall mm 17 sampled tolerance mm 18 contour 19 audit 20 repair 21 LOD
+//          22 stage (0 standard, 1 analyze, 2 apply) 23 ordinal 24 total 25 target 26 batch ID 27 weight
+[VarDef,kdJob(28),0]
 // batch decimation state
 [VarDef,kdBAll,0]
 [VarDef,kdBSilent,0]
@@ -146,7 +163,14 @@
 [VarDef,kdBSt,0]
 [VarDef,kdBT0,0]
 [VarDef,kdBDur,0]
-[VarDef,kdBHit,0]
+[VarDef,kdBStage,0]
+[VarDef,kdBId,0]
+[VarDef,kdPrevSDiv,0]
+[VarDef,kdOldCount,0]
+[VarDef,kdCopyOK,0]
+[VarDef,kdReady,0]
+[VarDef,kdWScan,"Analyzing "]
+[VarDef,kdWStop,"Analysis stopped before import. Check the selected subtools and work/log.txt."]
 [VarDef,kdW60,"KM Batch Decimate: done "]
 [VarDef,kdW61,", failed "]
 [VarDef,kdW62,", skipped "]
@@ -253,7 +277,7 @@
 [VarDef,kdLangPath,[FileNameResolvePath,"KMDecimate\lang_zh.bin"]]
 [If,[FileExists,kdLangPath],
 	[MemCreateFromFile,kdLangMem,kdLangPath]
-	[If,[MemGetSize,kdLangMem]>=19200,[VarSet,kdLangOK,1],[MemDelete,kdLangMem]]
+	[If,[MemGetSize,kdLangMem]>=23808,[VarSet,kdLangOK,1],[MemDelete,kdLangMem]]
 ]
 
 // kdLI -> kdTip / kdMsg (keep the English default when there is no language file)
@@ -297,6 +321,11 @@
 [RoutineDef,kdSaveAdv,
 	[RoutineCall,kdEnsureDirs]
 	[VarSave,kdAdv,kdAdvPath]
+]
+
+[RoutineDef,kdSavePro,
+	[RoutineCall,kdEnsureDirs]
+	[VarSave,kdPro,kdProPath]
 ]
 
 [RoutineDef,kdDel,
@@ -369,6 +398,15 @@
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Max Travel"][RoutineCall,kdEnable]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Memory GiB"][RoutineCall,kdEnable]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:GPU Test"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:MM per Unit"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Wall mm"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Surface mm"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Contour"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Audit Mesh"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Repair"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:LOD Levels"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Batch Total"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Active Weight"][RoutineCall,kdEnable]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Target Polys"][RoutineCall,kdEnable]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:SDiv Levels"][RoutineCall,kdEnable]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Target Faces"][RoutineCall,kdEnable]
@@ -390,6 +428,15 @@
 		[ISet,"Zplugin:KM Decimate:Max Travel",kdAdv(5)]
 		[ISet,"Zplugin:KM Decimate:Memory GiB",kdAdv(6)]
 		[ISet,"Zplugin:KM Decimate:GPU Test",kdAdv(7)]
+		[ISet,"Zplugin:KM Decimate:MM per Unit",kdPro(0)]
+		[ISet,"Zplugin:KM Decimate:Wall mm",kdPro(1)]
+		[ISet,"Zplugin:KM Decimate:Surface mm",kdPro(2)]
+		[ISet,"Zplugin:KM Decimate:Contour",kdPro(3)]
+		[ISet,"Zplugin:KM Decimate:Audit Mesh",kdPro(4)]
+		[ISet,"Zplugin:KM Decimate:Repair",kdPro(5)]
+		[ISet,"Zplugin:KM Decimate:LOD Levels",kdPro(6)]
+		[ISet,"Zplugin:KM Decimate:Batch Total",kdPro(7)]
+		[ISet,"Zplugin:KM Decimate:Active Weight",kdPro(8)]
 		[ISet,"Zplugin:KM Decimate:Target Polys",kdSet2(0)]
 		[ISet,"Zplugin:KM Decimate:SDiv Levels",kdSet2(1)]
 		[ISet,"Zplugin:KM Decimate:Target Faces",kdSet2(2)]
@@ -436,13 +483,20 @@
 // ---------------------------------------------------------------- subtool copy, export, import
 // duplicate the active subtool and make the copy active (a closed folder is opened around the duplicate, as ZCY does)
 [RoutineDef,kdDuplicate,
+	[VarSet,kdCopyOK,0]
+	[VarSet,kdOldCount,[SubToolGetCount]]
 	[VarSet,kdIdx,[SubToolGetActiveIndex]]
 	[VarSet,kdCF,[SubToolGetFolderIndex]]
-	[If,[SubToolGetStatus,kdCF]&1024==1024,[VarSet,kdOpen,0],[VarSet,kdOpen,1]]
+	[VarSet,kdOpen,1]
+	[If,kdCF>-1,[If,[SubToolGetStatus,kdCF]&1024==1024,[VarSet,kdOpen,0]]]
 	[If,(kdCF>-1)&&(kdOpen==0),[SubToolSetStatus,kdCF,[SubToolGetStatus,kdCF]+0x400]]
 	[IPress,Tool:SubTool:Duplicate]
 	[If,(kdCF>-1)&&(kdOpen==0),[SubToolSetStatus,kdCF,[SubToolGetStatus,kdCF]-0x400]]
-	[If,[SubToolGetActiveIndex]==kdIdx,[SubToolSelect,kdIdx+1]]
+	// Never select or delete the next original if Duplicate failed (for example, at the subtool limit).
+	[If,[SubToolGetCount]==(kdOldCount+1),
+		[If,[SubToolGetActiveIndex]==kdIdx,[SubToolSelect,kdIdx+1]]
+		[If,[SubToolGetActiveIndex]==(kdIdx+1),[VarSet,kdCopyOK,1]]
+	]
 ]
 
 // the GoZ template lists the records to write: points, faces, polypaint, mask, groups (plus UV4 when Keep UVs is on)
@@ -491,7 +545,10 @@
 
 // name the result: <original name>_KM<percent>
 [RoutineDef,kdRename,
-	[VarSet,kdName2,[StrMerge,kdName,"_KM",kdSet(0)]]
+	[If,kdBStage==2,
+		[VarSet,kdName2,[StrMerge,kdName,"_KM_Batch"]],
+		[VarSet,kdName2,[StrMerge,kdName,"_KM",kdSet(0)]]
+	]
 	[FileExecute,kdZFU,"RenameSetNext",kdName2]
 	[IPress,Tool:SubTool:Rename]
 ]
@@ -524,10 +581,41 @@
 	[VarSet,kdLine,[StrMerge,kdJob(8),""]][RoutineCall,kdAdd]
 	[VarSet,kdLine,[StrMerge,kdJob(9),""]][RoutineCall,kdAdd]
 	[VarSet,kdLine,[StrMerge,kdJob(7),""]][RoutineCall,kdAdd]
+	// 1.0 production options. Keep the field order identical to job.zvr slots 15..27.
+	[VarSet,kdLine,[StrMerge,kdJob(15),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(16),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(17),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(18),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(19),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(20),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(21),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(22),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(23),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(24),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(25),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(26),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(27),""]][RoutineCall,kdAdd]
 	[MemResize,kdJobM,kdWPos]
 	[VarSet,kdJob(5),[MemSaveToFile,kdJobM,[StrMerge,kdWork,"job.txt"],1]]
 	[MemDelete,kdJobM]
 	[VarSave,kdJob,kdJobZ]
+]
+
+// Reset all production fields even when the same script instance served a batch before a remesh.
+[RoutineDef,kdResetJob,
+	[VarSet,kdJob(15),1]
+	[VarSet,kdJob(16),0]
+	[VarSet,kdJob(17),0]
+	[VarSet,kdJob(18),0]
+	[VarSet,kdJob(19),0]
+	[VarSet,kdJob(20),0]
+	[VarSet,kdJob(21),0]
+	[VarSet,kdJob(22),0]
+	[VarSet,kdJob(23),0]
+	[VarSet,kdJob(24),0]
+	[VarSet,kdJob(25),0]
+	[VarSet,kdJob(26),0]
+	[VarSet,kdJob(27),1]
 ]
 
 // the Decimate button: the job from the panel settings
@@ -544,6 +632,22 @@
 	[VarSet,kdJob(12),kdAdv(5)]
 	[VarSet,kdJob(13),kdAdv(7)]
 	[VarSet,kdJob(14),kdAdv(6)*1024]
+	[RoutineCall,kdResetJob]
+	[VarSet,kdJob(15),kdPro(0)]
+	[VarSet,kdJob(16),kdPro(1)]
+	[VarSet,kdJob(17),kdPro(2)]
+	[VarSet,kdJob(18),kdPro(3)]
+	[VarSet,kdJob(19),kdPro(4)]
+	[VarSet,kdJob(20),kdPro(5)]
+	[If,kdPro(6)>=2,[VarSet,kdJob(21),kdPro(6)]]
+	[If,(kdBSilent==1)&&(kdBTotal>0),
+		[VarSet,kdJob(22),kdBStage]
+		[VarSet,kdJob(23),kdBCur]
+		[VarSet,kdJob(24),kdBTotal]
+		[VarSet,kdJob(25),INT((kdPro(7)*10000)+0.5)]
+		[VarSet,kdJob(26),kdBId]
+		[If,(kdBStage>0)&&(kdBI==kdBOrig),[VarSet,kdJob(27),kdPro(8)]]
+	]
 	[RoutineCall,kdSaveJob]
 ]
 
@@ -565,6 +669,8 @@
 		[VarSet,kdLI,63][VarSet,kdTip,kdW63][RoutineCall,kdTipOf][VarSet,kdW63,kdTip]
 		[VarSet,kdLI,64][VarSet,kdTip,kdW64][RoutineCall,kdTipOf][VarSet,kdW64,kdTip]
 		[VarSet,kdLI,65][VarSet,kdTip,kdW65][RoutineCall,kdTipOf][VarSet,kdW65,kdTip]
+		[VarSet,kdLI,87][VarSet,kdTip,kdWScan][RoutineCall,kdTipOf][VarSet,kdWScan,kdTip]
+		[VarSet,kdLI,88][VarSet,kdTip,kdWStop][RoutineCall,kdTipOf][VarSet,kdWStop,kdTip]
 		[VarSet,kdWordsOK,1]
 	]
 ]
@@ -623,8 +729,8 @@
 ]
 
 // the ZBrush side of the round trip (seconds) saved to work\zb_last.zvr (see kdTimes); KMDecimate.exe appends it to
-// work\zb_times.txt when it starts the next time. export = duplicate + Del Lower + GoZ export, compute = KMDecimate.exe incl.
-// waiting, import = GoZ import (+ the second import when Tool:Import changed the export scale) + rename
+// work\zb_times.txt when it starts the next time. Export includes restoring the previous level.
+// Compute includes waiting. Import includes copying if requested, Del Lower, possible second import and rename.
 [RoutineDef,kdLogTimes,
 	[VarSet,kdTimes(0),3]
 	[VarSet,kdTimes(1),kdD1]
@@ -663,10 +769,32 @@
 	[Note,kdMsg,,6]
 ]
 
-// single-subtool round trip (sets kdOK=1 on success, kdCanc=1 on Esc); skips blocking Note when kdBSilent==1
-[RoutineDef,kdRunOne,
-	[VarSet,kdOK,0]
-	[RoutineCall,kdGetName]
+[RoutineDef,kdCheckOptions,
+	[If,(kdPro(2)>0)&&(kdPro(6)>=2),
+		[VarSet,kdMsg,"Disable Surface mm or LOD Levels before decimating."][VarSet,kdLI,85][RoutineCall,kdText]
+		[Note,kdMsg,,4][Exit]
+	]
+	[If,(kdPro(5)==1)&&(kdSet(2)==0),
+		[VarSet,kdMsg,"Turn on Keep Original before repairing a mesh."][VarSet,kdLI,86][RoutineCall,kdText]
+		[Note,kdMsg,,4][Exit]
+	]
+	[If,(kdSet5(1)==1)&&(![FileExists,[FileNameResolvePath,kdTplUV]]),
+		[VarSet,kdMsg,"KMDecimate_UV.GoZ is missing. Please check the installation."][VarSet,kdLI,90][RoutineCall,kdText]
+		[Note,kdMsg,,4][Exit]
+	]
+]
+
+[RoutineDef,kdCheckCopy,
+	[If,kdCopyOK==0,
+		[VarSet,kdMsg,"Could not create a copy. Operation stopped."][VarSet,kdLI,89][RoutineCall,kdText]
+		[Note,kdMsg,,4]
+		[RoutineCall,kdSyncUI]
+		[Exit]
+	]
+]
+
+// Every worker reads the same paths. Never start if any prior job, mesh or status could be reused.
+[RoutineDef,kdPrepareJob,
 	[VarSet,kdTmp,kdGoz][RoutineCall,kdDel]
 	[VarSet,kdTmp,kdRes][RoutineCall,kdDel]
 	[VarSet,kdTmp,[StrMerge,kdWork,"status.txt"]][RoutineCall,kdDel]
@@ -677,6 +805,53 @@
 	[VarSet,kdTmp,kdJobZ][RoutineCall,kdDel]
 	[VarSet,kdStat,""]
 	[VarSet,kdCanc,0]
+	[VarSet,kdReady,1]
+	[If,[FileExists,kdGoz]||[FileExists,kdRes]||[FileExists,kdJobZ]||[FileExists,[StrMerge,kdWork,"job.txt"]]||[FileExists,[StrMerge,kdWork,"status.txt"]],
+		[VarSet,kdReady,0]
+		[VarSet,kdMsg,"Could not clear previous job. Operation stopped."][VarSet,kdLI,91][RoutineCall,kdText]
+		[Note,kdMsg,,4]
+		[MemDelete,kdBatchList]
+		[RoutineCall,kdSyncUI]
+	]
+]
+
+[RoutineDef,kdSubmit,
+	[RoutineCall,kdWriteJob]
+	[VarSet,kdTmp,kdJobZ]
+	[If,![FileExists,kdTmp],[VarSet,kdTmp,[StrMerge,kdWork,"job.txt"]]]
+	[If,[FileExists,kdTmp],
+		[RoutineCall,kdLaunch]
+		[RoutineCall,kdWait]
+	]
+]
+
+[RoutineDef,kdCleanMesh,
+	[VarSet,kdTmp,kdGoz][RoutineCall,kdDel]
+	[VarSet,kdTmp,kdRes][RoutineCall,kdDel]
+	[VarSet,kdTmp,kdPrg][RoutineCall,kdDel]
+]
+
+// Analysis and apply must export identical coordinates and indices. Always export the
+// original at its top level and restore the previous level and preferences immediately.
+[RoutineDef,kdExportSource,
+	[VarSet,kdUseUV,kdSet5(1)]
+	[VarSet,kdPrevSDiv,[IGet,Tool:Geometry:SDiv]]
+	[RoutineCall,kdPrefsSet]
+	[IFreeze,
+		[If,kdPrevSDiv<[IGetMax,Tool:Geometry:SDiv],[ISet,Tool:Geometry:SDiv,[IGetMax,Tool:Geometry:SDiv]]]
+		[If,([IGetMax,Tool:Geometry:SDiv]<=1)||([IGet,Tool:Geometry:SDiv]==[IGetMax,Tool:Geometry:SDiv]),[RoutineCall,kdExport]]
+		[If,[IGet,Tool:Geometry:SDiv]!=kdPrevSDiv,[ISet,Tool:Geometry:SDiv,kdPrevSDiv]]
+	]
+	[RoutineCall,kdPrefsRestore]
+	[VarSet,kdUseUV,0]
+]
+
+// single-subtool round trip (sets kdOK=1 on success, kdCanc=1 on Esc); skips blocking Note when kdBSilent==1
+[RoutineDef,kdRunOne,
+	[VarSet,kdOK,0]
+	[RoutineCall,kdGetName]
+	[RoutineCall,kdPrepareJob]
+	[If,kdReady==0,[Exit]]
 	[VarSet,kdReimp,0]
 	[VarSet,kdTi0,0]
 	[VarSet,kdTi1,0]
@@ -684,45 +859,37 @@
 	// honor Keep Original even when the subtool has subdivision levels: when off, only Del Lower right before a successful import
 	[VarSet,kdCopy,kdSet(2)]
 	[VarSet,kdT0,[ZBrushInfo,2]]
-	[VarSet,kdUseUV,kdSet5(1)]
-	[RoutineCall,kdPrefsSet]
 	[NoteBar,kdWExp,0.01]
-	[IFreeze,
-		[If,kdCopy,[RoutineCall,kdDuplicate]]
-		[If,[IGet,Tool:Geometry:SDiv]<[IGetMax,Tool:Geometry:SDiv],[ISet,Tool:Geometry:SDiv,[IGetMax,Tool:Geometry:SDiv]]]
-		[If,kdCopy,[If,[IGetStatus,"Tool:Geometry:Del Lower"],[IPress,"Tool:Geometry:Del Lower"]]]
-		[RoutineCall,kdExport]
-	]
-	[VarSet,kdUseUV,0]
+	[RoutineCall,kdExportSource]
 	[VarSet,kdT1,[ZBrushInfo,2]]
 	[VarSet,kdT2,kdT1]
 	[VarSet,kdT3,kdT1]
 	[If,[FileExists,kdGoz],
-		[RoutineCall,kdWriteJob]
-		[VarSet,kdTmp,kdJobZ]
-		[RoutineCall,kdLaunch]
-		[RoutineCall,kdWait]
+		[RoutineCall,kdSubmit]
 		[VarSet,kdT2,[ZBrushInfo,2]]
 		[If,([StrLength,kdStat]>0)&&([StrFind,"1",kdStat]==0)&&[FileExists,kdRes],
 			[NoteBar,kdWImp,1]
+			// Copy only after the worker has returned a valid result. Cancelled and failed
+			// tasks do not create, remove or replace any subtool.
+			[If,kdCopy,
+				[IFreeze,[RoutineCall,kdDuplicate]]
+				[If,kdCopyOK==0,[RoutineCall,kdCleanMesh][MemDelete,kdBatchList][RoutineCall,kdCheckCopy]]
+			]
+			[RoutineCall,kdPrefsSet]
 			[IFreeze,
-				[If,(kdCopy==0)&&([IGetMax,Tool:Geometry:SDiv]>1),
-					[If,[IGet,Tool:Geometry:SDiv]<[IGetMax,Tool:Geometry:SDiv],[ISet,Tool:Geometry:SDiv,[IGetMax,Tool:Geometry:SDiv]]]
+				[If,[IGet,Tool:Geometry:SDiv]<[IGetMax,Tool:Geometry:SDiv],[ISet,Tool:Geometry:SDiv,[IGetMax,Tool:Geometry:SDiv]]]
+				[If,[IGetMax,Tool:Geometry:SDiv]>1,
 					[If,[IGetStatus,"Tool:Geometry:Del Lower"],[IPress,"Tool:Geometry:Del Lower"]]
 				]
 				[RoutineCall,kdImport]
 				[If,kdCopy,[RoutineCall,kdRename]]
 			]
-			[NoteBar,""]
+			[RoutineCall,kdPrefsRestore]
 			[VarSet,kdOK,1],
-			// cancelled (8), failed (9), or timed out: drop the temporary copy and go back to the original
 			[If,([StrLength,kdStat]>0)&&([StrFind,"8",kdStat]==0),[VarSet,kdCanc,1]]
-			[If,kdCopy,[IFreeze,[RoutineCall,kdDelete][SubToolSelect,kdIdx]]]
 		]
-		[VarSet,kdT3,[ZBrushInfo,2]],
-		[If,kdCopy,[IFreeze,[RoutineCall,kdDelete][SubToolSelect,kdIdx]]]
+		[VarSet,kdT3,[ZBrushInfo,2]]
 	]
-	[RoutineCall,kdPrefsRestore]
 	[NoteBar,""]
 	[If,kdBSilent==0,
 		[If,kdCanc,
@@ -741,13 +908,13 @@
 			[RoutineCall,kdLogTimes]
 		]
 	]
-	[VarSet,kdTmp,kdGoz][RoutineCall,kdDel]
-	[VarSet,kdTmp,kdRes][RoutineCall,kdDel]
-	[VarSet,kdTmp,kdPrg][RoutineCall,kdDel]
+	[RoutineCall,kdCleanMesh]
 ]
 
-// the round trip: (duplicate) -> highest level only -> export GoZ -> KMDecimate.exe -> import the result
+// The round trip: export highest level -> KMDecimate.exe -> optional duplicate -> import result.
 [RoutineDef,kdRun,
+	[RoutineCall,kdCheckOptions]
+	[VarSet,kdBStage,0]
 	[RoutineCall,kdCheckTool]
 	[If,kdOK==0,[Exit]]
 	[If,![FileExists,[FileNameResolvePath,kdZFU]],[Note,"KM Decimate: ZFileUtils64.dll is missing in ZPlugs64\KMDecimate\",,3][Exit]]
@@ -760,8 +927,26 @@
 	[RoutineCall,kdSyncUI]
 ]
 
+// Analysis only exports the source at its highest subdivision. No duplicate, Del Lower or import.
+[RoutineDef,kdAnalyze,
+	[VarSet,kdOK,0]
+	[RoutineCall,kdPrepareJob]
+	[If,kdReady,
+		[VarSet,kdT0,[ZBrushInfo,2]]
+		[RoutineCall,kdExportSource]
+		[If,[FileExists,kdGoz],
+			[RoutineCall,kdSubmit]
+			// A legacy worker returning a decimated mesh does not understand the planning stage.
+			[If,([StrLength,kdStat]>0)&&([StrFind,"1",kdStat]==0)&&(![FileExists,kdRes]),[VarSet,kdOK,1]]
+			[If,([StrLength,kdStat]>0)&&([StrFind,"8",kdStat]==0),[VarSet,kdCanc,1]]
+		]
+		[RoutineCall,kdCleanMesh]
+	]
+]
+
 // batch decimation: iterates subtools bottom-to-top so Keep Original duplicates never shift remaining indices
 [RoutineDef,kdRunBatch,
+	[RoutineCall,kdCheckOptions]
 	[If,![IExists,Tool:SubTool],
 		[VarSet,kdMsg,"KM Decimate: select an editable PolyMesh3D subtool first."][VarSet,kdLI,10][RoutineCall,kdText]
 		[Note,kdMsg,,2][Exit]
@@ -773,46 +958,75 @@
 	[RoutineCall,kdWords]
 	[VarSet,kdBOrig,[SubToolGetActiveIndex]]
 	[VarSet,kdBCnt,[SubToolGetCount]]
+	[If,kdBCnt<1,[Note,kdW65,,3][Exit]]
 	[VarSet,kdBT0,[ZBrushInfo,2]]
 	[VarSet,kdBDone,0]
 	[VarSet,kdBFail,0]
 	[VarSet,kdBSkip,0]
 	[VarSet,kdBTotal,0]
-	[VarSet,kdBCur,0]
+	[VarSet,kdBId,INT(kdBT0*10)+1]
+	[VarSet,kdBStage,0]
 	[VarSet,kdCanc,0]
+	// Freeze membership before any SubToolSelect call can change visibility or insert a copy.
+	[MemDelete,kdBatchList]
+	[MVarDef,kdBatchList,kdBCnt,0]
+	[If,[MemGetSize,kdBatchList]<(kdBCnt*4),[MemDelete,kdBatchList][Note,kdWStop,,4][Exit]]
 	[Loop,kdBCnt,
-		[VarSet,kdBSt,[SubToolGetStatus,kdN]]
-		[If,(kdBAll==1)||(kdBSt&1==1)||(kdN==kdBOrig),[VarSet,kdBTotal,kdBTotal+1]]
+		[VarSet,kdBI,kdBCnt-1-kdN]
+		[VarSet,kdBSt,[SubToolGetStatus,kdBI]]
+		[If,(kdBAll==1)||(kdBSt&1==1)||(kdBI==kdBOrig),
+			[MVarSet,kdBatchList,kdBTotal,kdBI]
+			[VarSet,kdBTotal,kdBTotal+1]
+		]
 	,kdN]
 	[If,kdBTotal==0,
+		[MemDelete,kdBatchList]
 		[Note,kdW65,,3]
 		[RoutineCall,kdSyncUI]
 		[Exit]
 	]
 	[VarSet,kdBSilent,1]
-	[Loop,kdBCnt,
-		[VarSet,kdBI,kdBCnt-1-kdN]
-		[VarSet,kdBSt,[SubToolGetStatus,kdBI]]
-		[VarSet,kdBHit,0]
-		[If,(kdBAll==1)||(kdBSt&1==1)||(kdBI==kdBOrig),[VarSet,kdBHit,1]]
-		[If,kdBHit==1,
-			[VarSet,kdBCur,kdBCur+1]
+	[If,kdPro(7)>0,
+		[VarSet,kdBStage,1]
+		[Loop,kdBTotal,
+			[VarSet,kdBI,[MVarGet,kdBatchList,kdBCur]]
 			[SubToolSelect,kdBI]
-			[If,[IExists,Tool:Geometry:SDiv],
-				[NoteBar,[StrMerge,"[",INT(kdBCur),"/",INT(kdBTotal),"] ",kdWExp],kdBCur/kdBTotal]
+			[VarSet,kdOK,0]
+			[If,([SubToolGetActiveIndex]==kdBI)&&[IExists,Tool:Geometry:SDiv],
+				[NoteBar,[StrMerge,kdWScan,INT(kdBCur+1),"/",INT(kdBTotal)],(kdBCur+1)/kdBTotal]
+				[RoutineCall,kdAnalyze]
+			]
+			[If,kdOK==0,[VarSet,kdBFail,1][LoopExit]]
+		,kdBCur]
+		[If,(kdBFail==0)&&(kdCanc==0),[VarSet,kdBStage,2],[SubToolSelect,kdBOrig]]
+	]
+	[If,kdBStage!=1,
+		[Loop,kdBTotal,
+			[VarSet,kdBI,[MVarGet,kdBatchList,kdBCur]]
+			[SubToolSelect,kdBI]
+			[If,([SubToolGetActiveIndex]==kdBI)&&[IExists,Tool:Geometry:SDiv],
+				[NoteBar,[StrMerge,"[",INT(kdBCur+1),"/",INT(kdBTotal),"] ",kdWExp],(kdBCur+1)/kdBTotal]
 				[RoutineCall,kdRunOne]
 				[If,kdCanc==1,[LoopExit]]
 				[If,kdOK==1,[VarSet,kdBDone,kdBDone+1],[VarSet,kdBFail,kdBFail+1]],
 				[VarSet,kdBSkip,kdBSkip+1]
 			]
-		]
-	,kdN]
+			[If,(kdBFail>0)||((kdBStage==2)&&(kdBSkip>0)),[LoopExit]]
+		,kdBCur]
+	]
+	[MemDelete,kdBatchList]
 	[VarSet,kdBSilent,0]
 	[VarSet,kdUseUV,0]
 	[NoteBar,""]
 	[VarSet,kdBDur,INT(([ZBrushInfo,2]-kdBT0)*10)/10]
 	[VarSet,kdMsg,[StrMerge,kdW60,INT(kdBDone),kdW61,INT(kdBFail),kdW62,INT(kdBSkip),kdW63,kdBDur,"s"]]
+	[If,kdBStage==1,[VarSet,kdMsg,kdWStop]]
+	[If,(kdBStage!=1)&&(kdBFail>0),
+		[VarSet,kdTip,"Stopped. See work/log.txt for details."][VarSet,kdLI,92][RoutineCall,kdTipOf]
+		[VarSet,kdMsg,[StrMerge,kdMsg,kdNL,kdTip]]
+	]
 	[If,kdCanc==1,[VarSet,kdMsg,[StrMerge,kdMsg,kdNL,kdW64]]]
+	[VarSet,kdBStage,0]
 	[Note,kdMsg,,6]
 	[RoutineCall,kdSyncUI]
 ]
@@ -929,6 +1143,7 @@
 			[VarSet,kdJob(12),0]
 			[VarSet,kdJob(13),0]
 			[VarSet,kdJob(14),0]
+			[RoutineCall,kdResetJob]
 			[RoutineCall,kdSaveJob]
 			[VarSet,kdTmp,kdJobZ]
 			[RoutineCall,kdLaunch]
@@ -967,6 +1182,7 @@
 	[VarSet,kdDst,kdSrc]
 	[If,kdSet2(3)==0,
 		[IFreeze,[RoutineCall,kdDuplicate]]
+		[RoutineCall,kdCheckCopy]
 		[VarSet,kdDst,[SubToolGetActiveIndex]]
 	]
 	// one level only (ZRemesher needs that), then remesh to the target
@@ -1213,7 +1429,7 @@
 	[If,!kdBusy,[VarSet,kdAdv(3),1-kdAdv(3)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]]
 ,0,0.5]
 
-[VarSet,kdTip,"Lock disconnected components with at most 64 vertices. Also active in preset 2."][VarSet,kdLI,70][RoutineCall,kdTipOf]
+[VarSet,kdTip,"In multipart meshes, lock isolated components with at most 64 vertices. Included in preset 2."][VarSet,kdLI,70][RoutineCall,kdTipOf]
 [ISwitch,"Zplugin:KM Decimate:Small Parts",kdAdv(4),kdTip,
 	[If,!kdBusy,[VarSet,kdAdv(4),1-kdAdv(4)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]],
 	[If,!kdBusy,[VarSet,kdAdv(4),1-kdAdv(4)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]]
@@ -1224,12 +1440,12 @@
 	[If,!kdBusy,[VarSet,kdAdv(5),[IGet,"Zplugin:KM Decimate:Max Travel"]][RoutineCall,kdSaveAdv]]
 ,0,1]
 
-[VarSet,kdTip,"Estimated worker memory budget in GiB. 0 selects automatic sizing. This is a preflight check, not a hard cap."][VarSet,kdLI,72][RoutineCall,kdTipOf]
+[VarSet,kdTip,"Estimated worker memory budget in GiB. 0 selects automatic sizing. Actual peak may vary."][VarSet,kdLI,72][RoutineCall,kdTipOf]
 [ISlider,"Zplugin:KM Decimate:Memory GiB",kdAdv(6),0.25,0,256,kdTip,
 	[If,!kdBusy,[VarSet,kdAdv(6),[IGet,"Zplugin:KM Decimate:Memory GiB"]][RoutineCall,kdSaveAdv]]
 ,0,1]
 
-[VarSet,kdTip,"Try GPU partitioning. CPU fallback if unavailable. May be slower. Off by default."][VarSet,kdLI,73][RoutineCall,kdTipOf]
+[VarSet,kdTip,"Try GPU partitioning and contour analysis. CPU fallback if unavailable. May be slower. Off by default."][VarSet,kdLI,73][RoutineCall,kdTipOf]
 [ISwitch,"Zplugin:KM Decimate:GPU Test",kdAdv(7),kdTip,
 	[If,!kdBusy,[VarSet,kdAdv(7),1-kdAdv(7)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]],
 	[If,!kdBusy,[VarSet,kdAdv(7),1-kdAdv(7)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]]
@@ -1248,6 +1464,69 @@
 	[RoutineCall,kdSaveAdv]
 	[RoutineCall,kdSyncUI]
 ,0,0.5]
+
+[VarSet,kdTip,"Millimeters per exported GoZ unit. Set from a known length before using wall or surface thresholds."][VarSet,kdLI,75][RoutineCall,kdTipOf]
+[ISlider,"Zplugin:KM Decimate:MM per Unit",kdPro(0),0.001,0.001,10000,kdTip,
+	[If,!kdBusy,[VarSet,kdPro(0),[IGet,"Zplugin:KM Decimate:MM per Unit"]][RoutineCall,kdSavePro]]
+,0,1]
+
+[VarSet,kdTip,"Protect thin regions using normal rays. May include nearby layers. 0 off. This does not thicken walls."][VarSet,kdLI,76][RoutineCall,kdTipOf]
+[ISlider,"Zplugin:KM Decimate:Wall mm",kdPro(1),0.001,0,100,kdTip,
+	[If,!kdBusy,[VarSet,kdPro(1),[IGet,"Zplugin:KM Decimate:Wall mm"]][RoutineCall,kdSavePro]]
+,0,1]
+
+[VarSet,kdTip,"Sample both surfaces and retry with more faces if needed. Not a strict surface bound. 0 off. Disable LOD first."][VarSet,kdLI,77][RoutineCall,kdTipOf]
+[ISlider,"Zplugin:KM Decimate:Surface mm",kdPro(2),0.001,0,100,kdTip,
+	[If,!kdBusy,[VarSet,kdPro(2),[IGet,"Zplugin:KM Decimate:Surface mm"]][RoutineCall,kdSavePro]]
+,0,1]
+
+[VarSet,kdTip,"Protect silhouettes along the three coordinate axes."][VarSet,kdLI,78][RoutineCall,kdTipOf]
+[ISwitch,"Zplugin:KM Decimate:Contour",kdPro(3),kdTip,
+	[If,!kdBusy,[VarSet,kdPro(3),1-kdPro(3)][RoutineCall,kdSavePro][RoutineCall,kdSyncUI]],
+	[If,!kdBusy,[VarSet,kdPro(3),1-kdPro(3)][RoutineCall,kdSavePro][RoutineCall,kdSyncUI]]
+,0,0.5]
+
+[VarSet,kdTip,"Check mesh defects including intersections. See the report in work/log.txt."][VarSet,kdLI,79][RoutineCall,kdTipOf]
+[ISwitch,"Zplugin:KM Decimate:Audit Mesh",kdPro(4),kdTip,
+	[If,!kdBusy,[VarSet,kdPro(4),1-kdPro(4)][RoutineCall,kdSavePro][RoutineCall,kdSyncUI]],
+	[If,!kdBusy,[VarSet,kdPro(4),1-kdPro(4)][RoutineCall,kdSavePro][RoutineCall,kdSyncUI]]
+,0,0.5]
+
+[VarSet,kdTip,"Clean duplicate and degenerate faces on a copy only. Enable Keep Original first."][VarSet,kdLI,80][RoutineCall,kdTipOf]
+[ISwitch,"Zplugin:KM Decimate:Repair",kdPro(5),kdTip,
+	[If,!kdBusy,[VarSet,kdPro(5),1-kdPro(5)][RoutineCall,kdSavePro][RoutineCall,kdSyncUI]],
+	[If,!kdBusy,[VarSet,kdPro(5),1-kdPro(5)][RoutineCall,kdSavePro][RoutineCall,kdSyncUI]]
+,0,0.5]
+
+[VarSet,kdTip,"Save 2 to 5 levels in work/LOD outside the project. 0 or 1 off. Single-thread CPU. Disable Surface mm first."][VarSet,kdLI,81][RoutineCall,kdTipOf]
+[ISlider,"Zplugin:KM Decimate:LOD Levels",kdPro(6),1,0,5,kdTip,
+	[If,!kdBusy,[VarSet,kdPro(6),[IGet,"Zplugin:KM Decimate:LOD Levels"]][RoutineCall,kdSavePro]]
+,0,0.5]
+
+[VarSet,kdTip,"Batch target in units of 10,000 triangles. 0 uses Percent separately. A positive value enables two-pass allocation."][VarSet,kdLI,82][RoutineCall,kdTipOf]
+[ISlider,"Zplugin:KM Decimate:Batch Total",kdPro(7),0.01,0,10000,kdTip,
+	[If,!kdBusy,[VarSet,kdPro(7),[IGet,"Zplugin:KM Decimate:Batch Total"]][RoutineCall,kdSavePro]]
+,0,1]
+
+[VarSet,kdTip,"Smart batch only. Give the subtool active at the start a relative weight. All others have weight 1."][VarSet,kdLI,83][RoutineCall,kdTipOf]
+[ISlider,"Zplugin:KM Decimate:Active Weight",kdPro(8),0.1,0.1,10,kdTip,
+	[If,!kdBusy,[VarSet,kdPro(8),[IGet,"Zplugin:KM Decimate:Active Weight"]][RoutineCall,kdSavePro]]
+,0,1]
+
+[VarSet,kdTip,"Disable physical thresholds, contour, audit, repair, LOD and batch budget. Reset scale and weight to 1."][VarSet,kdLI,84][RoutineCall,kdTipOf]
+[IButton,"Zplugin:KM Decimate:Reset Production",kdTip,
+	[VarSet,kdPro(0),1]
+	[VarSet,kdPro(1),0]
+	[VarSet,kdPro(2),0]
+	[VarSet,kdPro(3),0]
+	[VarSet,kdPro(4),0]
+	[VarSet,kdPro(5),0]
+	[VarSet,kdPro(6),0]
+	[VarSet,kdPro(7),0]
+	[VarSet,kdPro(8),1]
+	[RoutineCall,kdSavePro]
+	[RoutineCall,kdSyncUI]
+,0,1]
 
 [VarSet,kdTip,"Keep the current state as history, ZRemesher to the target, subdivide and project the details back level by level"][VarSet,kdLI,5][RoutineCall,kdTipOf]
 [IButton,"Zplugin:KM Decimate:ZRemesh Project",kdTip,
@@ -1281,9 +1560,9 @@
 	[If,!kdBusy,[VarSet,kdSet4(0),[IGet,"Zplugin:KM Decimate:Pre Decimate"]][RoutineCall,kdSave4]]
 ,0,1]
 
-[VarSet,kdTip,"KM Decimate 0.8.0"][VarSet,kdLI,4][RoutineCall,kdTipOf]
+[VarSet,kdTip,"KM Decimate 1.0.0"][VarSet,kdLI,4][RoutineCall,kdTipOf]
 [IButton,"Zplugin:KM Decimate:About",kdTip,
-	[VarSet,kdMsg,"KM Decimate 0.8.0 - QEM decimation, detail and print presets, GPU experiment, ZRemesh Project. Log: C:\Users\Public\KMDecimate\work\log.txt"][VarSet,kdLI,16][RoutineCall,kdText]
+	[VarSet,kdMsg,"KM Decimate 1.0.0 - Smart batch, wall and surface checks, repair, LOD and ZRemesh Project. Log: C:\Users\Public\KMDecimate\work\log.txt"][VarSet,kdLI,16][RoutineCall,kdText]
 	[Note,kdMsg,,4]
 	[RoutineCall,kdSyncUI]
 ,0,0.5,,"KMDecimate\btn_about.psd",26]
@@ -1319,6 +1598,16 @@
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Memory GiB"][VarSet,kdLI,72][RoutineCall,kdLabel]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:GPU Test"][VarSet,kdLI,73][RoutineCall,kdLabel]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Reset Advanced"][VarSet,kdLI,74][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:MM per Unit"][VarSet,kdLI,75][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Wall mm"][VarSet,kdLI,76][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Surface mm"][VarSet,kdLI,77][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Contour"][VarSet,kdLI,78][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Audit Mesh"][VarSet,kdLI,79][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Repair"][VarSet,kdLI,80][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:LOD Levels"][VarSet,kdLI,81][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Batch Total"][VarSet,kdLI,82][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Active Weight"][VarSet,kdLI,83][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Reset Production"][VarSet,kdLI,84][RoutineCall,kdLabel]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:ZRemesh Project"][VarSet,kdLI,5][RoutineCall,kdLabel]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Target Polys"][VarSet,kdLI,6][RoutineCall,kdLabel]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:SDiv Levels"][VarSet,kdLI,7][RoutineCall,kdLabel]

@@ -2,6 +2,7 @@
 // 用法：kmdec 输入.obj|.GoZ|.stl 输出.obj|.GoZ [--percent 10 | --tris N | --verts N]
 //        [--threads N] [--chunks K] [--part T] [--slack S] [--border W] [--groups W] [--color W] [--coloredge W]
 #include "decimate.h"
+#include "pipeline.h"
 #include "update.h"
 #include <windows.h>
 #include <psapi.h>
@@ -29,6 +30,8 @@ static void systemAvailMiB(double& phys, double& page) {
 static void usage() {
     printf("用法：kmdec 输入 输出 [--percent P | --tris N | --verts N] [--threads N] [--chunks K] [--part T] [--slack S] [--border W] [--groups W] [--color W] [--coloredge W] [--mask W] [--uv W]\n"
            "  [--preset 0|1|2] [--protect 0..15] [--max-error 位移上限] [--gpu 0|1] [--memory-mib MiB]\n"
+           "  [--mm-per-unit 1] [--wall-mm 0] [--surface-mm 0] [--contour 0|1] [--simd 0|1]\n"
+           "  [--audit 0|1] [--repair 0|1] [--lod 50,25,10] [--cache file.kmc]\n"
            "  --threads 1 = 经典单线程 QEM（对照组）；默认用全部逻辑核\n");
 }
 
@@ -127,6 +130,7 @@ struct Job {
     int groups = 0, threads = 0;
     int keepMask = 0, keepUV = 0;     // job.zvr 第 8/9 项（旧版 8 项任务默认为 0）
     DecimateOptions options;
+    pipeline::Settings settings;
     std::string src;                  // 从哪读的，写进 log
 };
 
@@ -149,7 +153,27 @@ static void advanced(DecimateOptions& o, double preset, double flags, double tra
 }
 
 // 加载后按实际顶点、面、属性计算预检预算。估计含输入，不是分配器硬上限。
-static double preflight(const Mesh& m, DecimateOptions& o) {
+template<class Read>
+static void production(pipeline::Settings& s, Read number) {
+    s.scale=number(0);
+    s.wall=number(1);
+    s.surface=number(2);
+    s.contour=discrete(number(3),1)!=0;
+    s.audit=discrete(number(4),1)!=0;
+    s.repair=discrete(number(5),1)!=0;
+    s.levels=discrete(number(6),5);
+    auto& b=s.batch;
+    b.stage=discrete(number(7),2);
+    b.ordinal=discrete(number(8),100000);
+    b.total=discrete(number(9),100000);
+    b.budget=discrete(number(10),100000000);
+    b.id=uint64_t(amount(number(11)));
+    b.weight=number(12);
+    s.validate();
+}
+
+static double preflight(const Mesh& m, DecimateOptions& o, const pipeline::Settings& s) {
+    s.validate();
     if (m.nt() > UINT32_MAX / 3 || m.nv() > UINT32_MAX / 3) throw std::runtime_error("网格超出 32 位索引范围");
     if (m.nt() == 0) throw std::runtime_error("模型没有可用三角形");
     // 随核数和模型大小选择块大小。用户传入 --part 时始终保留原值。
@@ -160,6 +184,9 @@ static double preflight(const Mesh& m, DecimateOptions& o) {
     double estimate = 32 + (m.nv() * (204.0 + (!m.C.empty() ? 16 : 0) + (!m.M.empty() ? 4 : 0) +
                                    (o.maxError > 0 ? 16 : 0)) +
                           m.nt() * (75.0 + (!m.G.empty() ? 4 : 0) + (!m.UV.empty() ? 48 : 0))) / 1048576.0;
+    if (s.lod()) estimate += (m.nt()*178.0 + m.nv()*40.0)/1048576.0;
+    if (s.surface>0) estimate += (m.nt()*90.0 + m.nv()*24.0)/1048576.0;
+    if (s.wall>0 || s.audit || s.repair || s.contour) estimate += (m.nt()*18.0 + m.nv())/1048576.0;
     double phys, page;
     systemAvailMiB(phys, page);
     double budget = o.memoryMiB;
@@ -211,6 +238,10 @@ static Job readJobTxt(const std::wstring& path) {
         j.keepMask = discrete(number(13), 1);
         j.keepUV = discrete(number(14), 1);
         j.target = amount(number(15));
+        if (L.size()>16) {
+            if (L.size()<29) throw std::runtime_error("job.txt 1.0 参数不完整");
+            production(j.settings,[&](size_t i){return number(16+i);});
+        }
     }
     j.src = "txt";
     return j;
@@ -241,6 +272,10 @@ static Job readJob(const std::wstring& path, const std::wstring& dir) {
             if (v.size() > 10) {
                 if (v.size() < 15) throw std::runtime_error("job.zvr 高级选项不完整");
                 advanced(j.options, v[10], v[11], v[12], v[13], v[14]);
+            }
+            if (v.size()>15) {
+                if (v.size()<28) throw std::runtime_error("job.zvr 1.0 参数不完整");
+                production(j.settings,[&](size_t i){return double(v[15+i]);});
             }
             char t[64];
             snprintf(t, sizeof t, "zvr jobtxt=%g", v.size() > 5 ? double(v[5]) : -999.0);
@@ -299,7 +334,9 @@ static int runJob(const std::wstring& jobPath) {
         writeAll(dir + L"note.txt", note);
         FILE* f = _wfopen((dir + L"log.txt").c_str(), L"ab");
         if (f) { fwrite(log.data(), 1, log.size(), f); fclose(f); }
-        writeAll(dir + L"status.txt", status);  // 最后写，ZBrush 一看到它就去读结果
+        writeAll(dir + L"status.tmp", status);
+        if (!MoveFileExW((dir+L"status.tmp").c_str(),(dir+L"status.txt").c_str(),MOVEFILE_REPLACE_EXISTING))
+            writeAll(dir+L"status.txt", status);  // 最后写，ZBrush 一看到它就去读结果
     };
     const char* stage = "read_job";
     size_t inTris = 0;
@@ -347,7 +384,22 @@ static int runJob(const std::wstring& jobPath) {
         if (!job.keepMask) std::vector<uint16_t>().swap(m.M);
         if (!job.keepUV) std::vector<float>().swap(m.UV);
         stage = "preflight";
-        double estimate = preflight(m, o);
+        if (percent>100) throw std::runtime_error("百分比越界");
+        const auto& s=job.settings;
+        const auto& b=s.batch;
+        double estimate = preflight(m, o, s);
+        if (b.stage) {
+            stage="batch";
+            size_t target=batch::step(dir,b,m);
+            if (b.stage==1) {
+                std::string row="batch_analysis="+std::to_string(b.id)+" ordinal="+std::to_string(b.ordinal)+
+                    " triangles="+std::to_string(m.nt())+" budget="+std::to_string(b.budget)+"\r\n";
+                finish("1","已分析子工具",row);
+                return 0;
+            }
+            job.target=double(target);
+            logTarget=job.target;
+        }
         logPartTris = o.partTris;
         if (kmd::gCancel) throw kmd::Cancelled();
         o.targetTris = job.target > 0 ? size_t(job.target) : size_t(std::max(4.0, inTris * percent / 100));
@@ -356,7 +408,8 @@ static int runJob(const std::wstring& jobPath) {
         stage = "decimate";
         DecimateStats st;
         auto t1 = kmd::Clock::now();
-        Mesh r = decimate(std::move(m), o, st);
+        pipeline::Results result;
+        Mesh r = pipeline::run(std::move(m), o, st, s, result, out, true);
         double tDec = kmd::secs(t1);
         if (kmd::gCancel) throw kmd::Cancelled();
         mon.stage = 2;
@@ -372,8 +425,13 @@ static int runJob(const std::wstring& jobPath) {
                  hadMask && job.keepMask ? "，保留了遮罩" : "",
                  hadUV && job.keepUV ? "，保留了 UV" : "");
         std::string extra;
-        if (o.maxError > 0 && r.nt() > o.targetTris + 1) extra += "，保护限制下未达到目标面数";
-        if (o.gpu) extra += st.gpuCalls ? "，已使用 GPU 分块" : "，GPU 未启用，使用 CPU";
+        if (s.wall>0) extra += "，薄壁锁点 "+std::to_string(result.locked);
+        if (s.surface>0) extra += "，采样最大误差 "+std::to_string(result.measured)+" mm";
+        if (s.repair) extra += "，已清理 "+std::to_string(result.cleaned)+" 面";
+        if (s.repair || s.audit) extra += "，网格检测详见 log.txt";
+        if (s.lod()) extra += "，LOD "+std::to_string(result.levels)+" 级，见 work\\LOD";
+        if (r.nt() > o.targetTris + 1) extra += "，保护限制下未达到目标面数";
+        if (o.gpu) extra += (st.gpuCalls || result.backend=="OpenCL") ? "，已使用 GPU 辅助计算" : "，GPU 未启用，使用 CPU";
         snprintf(log, sizeof log,
                  "%s percent=%g groups=%d color=%g had_color=%d mask=%d uv=%d in_tris=%zu out_tris=%zu load=%.3f decimate=%.3f save=%.3f passes=%zu threads=%d part=%zu peak_commit_mib=%.0f target=%.0f run=%.0f job=%s preset=%d protect=%d max_error=%.9g max_travel=%.9g estimate_mib=%.0f budget_mib=%.0f gpu_calls=%d gpu_s=%.4f device=%s\r\n",
                  toUtf8(in).c_str(), percent, o.groupWeight > 0, keepColor ? detail : 0.0, hadColor,
@@ -381,7 +439,12 @@ static int runJob(const std::wstring& jobPath) {
                  inTris, r.nt(), tLoad, tDec, tSave, st.passes.size(),
                  st.threads, o.partTris, peakMiB, job.target, job.runId, job.src.c_str(),
                  o.preset, o.features(), o.maxError, st.maxTravel, estimate, o.memoryMiB, st.gpuCalls, st.gpuTime, st.gpuStatus.c_str());
-        finish("1", std::string(note) + extra, log);
+        std::string row(log);
+        if(row.ends_with("\r\n")) row.resize(row.size()-2);
+        row+=" batch="+std::to_string(b.id)+" ordinal="+std::to_string(b.ordinal)+
+             " mm_per_unit="+std::to_string(s.scale)+" wall_mm="+std::to_string(s.wall)+
+             " tolerance_mm="+std::to_string(s.surface)+result.fields()+"\r\n";
+        finish("1", std::string(note) + extra, row);
         return 0;
     } catch (kmd::Cancelled&) {
         char log[256];
@@ -413,7 +476,8 @@ static int runJob(const std::wstring& jobPath) {
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
     setvbuf(stdout, nullptr, _IOFBF, 1 << 16);
-    // 插件的“检查更新”按钮：参数是 work\update.zvr
+    // 版本查询与插件的“检查更新”入口
+    if (argc == 2 && std::wstring(argv[1]) == L"--version") { printf("KMDecimate 1.0.0\n"); return 0; }
     if (argc == 2) {
         std::wstring a = argv[1];
         if (a.size() >= 10 && _wcsicmp(a.c_str() + a.size() - 10, L"update.zvr") == 0) {
@@ -426,11 +490,32 @@ int wmain(int argc, wchar_t** argv) {
     if (argc < 3 || argc % 2 == 0) { usage(); return 1; }
     std::wstring inPath = argv[1], outPath = argv[2];
     double percent = 10, tris = 0, verts = 0;
+    pipeline::Settings s;
+    bool specificTarget=false;
     DecimateOptions o;
     o.fastExit = true;  // 命令行减完写出结果就退出
     try {
         for (int i = 3; i + 1 < argc; i += 2) {
             std::wstring k = argv[i];
+            if (k==L"--cache") {
+                s.cache=argv[i+1];
+                if(lowerExt(s.cache)!=L".kmc") throw std::runtime_error("缓存请使用 .kmc 后缀");
+                continue;
+            }
+            if (k==L"--lod") {
+                std::wstring list=argv[i+1];
+                if (list.empty() || list.back()==L',') throw std::runtime_error("LOD 需要百分比列表");
+                std::wistringstream in(list);
+                std::wstring token;
+                while(std::getline(in,token,L',')) {
+                    wchar_t* tail=nullptr;
+                    double p=wcstod(token.c_str(),&tail);
+                    if (*tail || !(p>0 && p<=100)) throw std::runtime_error("LOD 百分比无效");
+                    s.percentages.push_back(p);
+                }
+                continue;
+            }
+            if (k==L"--percent" || k==L"--tris" || k==L"--verts") specificTarget=true;
             wchar_t* end;
             double v = wcstod(argv[i + 1], &end);
             if (end == argv[i+1] || *end || !std::isfinite(v)) throw std::runtime_error("参数必须是有效数字");
@@ -455,15 +540,38 @@ int wmain(int argc, wchar_t** argv) {
             else if (k == L"--max-error") o.maxError = v;
             else if (k == L"--gpu") o.gpu = discrete(v, 1) != 0;
             else if (k == L"--memory-mib") o.memoryMiB = v;
+            else if (k == L"--mm-per-unit") s.scale = v;
+            else if (k == L"--wall-mm") s.wall = v;
+            else if (k == L"--surface-mm") s.surface = v;
+            else if (k == L"--contour") s.contour = discrete(v,1);
+            else if (k == L"--simd") s.simd = discrete(v,1);
+            else if (k == L"--audit") s.audit = discrete(v,1);
+            else if (k == L"--repair") s.repair = discrete(v,1);
             else { usage(); return 1; }
         }
         if (percent > 100 || verts > UINT32_MAX || tris > UINT32_MAX || o.keep > 1 || o.slack > 1)
             throw std::runtime_error("参数超出允许范围");
+        namespace fs=std::filesystem;
+        auto checkDestination=[&](const fs::path& f){
+            if (fs::exists(f) && fs::equivalent(inPath,f))
+                throw std::runtime_error("请指定不同于输入文件的输出路径");
+        };
+        if (lowerExt(outPath)!=L".goz" && lowerExt(outPath)!=L".obj")
+            throw std::runtime_error("输出文件应为 .obj 或 .GoZ");
+        checkDestination(outPath);
+        if (!s.cache.empty()) checkDestination(s.cache);
+        fs::path base(outPath);
+        for(size_t i=1;i<s.percentages.size();i++)
+            checkDestination(base.parent_path()/(base.stem().wstring()+L"_lod"+std::to_wstring(i)+base.extension().wstring()));
         auto t0 = kmd::Clock::now();
         Mesh m = loadMesh(inPath);
         double tLoad = kmd::secs(t0);
         size_t inTris = m.nt(), inVerts = m.nv();
-        double estimate = preflight(m, o);
+        double estimate = preflight(m, o, s);
+        if (!s.percentages.empty()) {
+            if(specificTarget) throw std::runtime_error("使用 --lod 时不要额外指定单一面数");
+            percent=*std::min_element(s.percentages.begin(),s.percentages.end());
+        }
         if (verts > 0) o.targetTris = size_t(inTris * (verts / std::max<size_t>(1, inVerts)));
         else if (tris > 0) o.targetTris = size_t(tris);
         else o.targetTris = size_t(inTris * percent / 100);
@@ -471,7 +579,8 @@ int wmain(int argc, wchar_t** argv) {
                m.C.empty() ? "" : "，有 Polypaint", m.M.empty() ? "" : "，有遮罩", m.UV.empty() ? "" : "，有 UV", m.G.empty() ? "" : "，有组", tLoad);
         DecimateStats st;
         auto t1 = kmd::Clock::now();
-        Mesh r = decimate(std::move(m), o, st);
+        pipeline::Results result;
+        Mesh r = pipeline::run(std::move(m), o, st, s, result, outPath, false);
         double tDec = kmd::secs(t1);
         auto t2 = kmd::Clock::now();
         saveMesh(outPath, r);
@@ -485,6 +594,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         printf("OPTIONS preset=%d protect=%d max_error=%.12g max_travel=%.12g part=%zu estimate_mib=%.1f gpu_calls=%d gpu_s=%.4f device=%s\n",
                o.preset, o.features(), o.maxError, st.maxTravel, o.partTris, estimate, st.gpuCalls, st.gpuTime, st.gpuStatus.c_str());
+        printf("CHECK mm_per_unit=%.9g%s\n",s.scale,result.fields().c_str());
         printf("结果：%zu 顶点，%zu 三角形（目标 %zu）\n写出 %s：%.3f 秒\n", r.nv(), r.nt(), o.targetTris, toUtf8(outPath).c_str(), tSave);
         printf("TIMING load=%.3f decimate=%.3f save=%.3f in_tris=%zu out_tris=%zu out_verts=%zu passes=%zu peak_commit_mib=%.1f\n",
                tLoad, tDec, tSave, inTris, r.nt(), r.nv(), st.passes.size(), peakMiB);

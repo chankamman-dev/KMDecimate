@@ -19,6 +19,8 @@ struct DecimateOptions {
     int protect = 0;           // 位开关叠加预设：1 曲率，2 锐边，4 薄片，8 小零件
     double maxError = 0;       // 模型单位，0 关闭。约束原顶点随折叠的累计位移，不是采样的表面误差
     int features() const { return protect | (preset == 2 ? 15 : preset == 1 ? 3 : 0); }
+    const std::vector<uint8_t>* protectedVertices = nullptr; // 初始网格的额外永久锁定点
+    const std::vector<uint8_t>* sides = nullptr; // 每面三个轴向的正反标志
     bool gpu = false;         // OpenCL 稠密网格分块实验，失败后整遍用 CPU 重算
     double memoryMiB = 0;     // 计算前预估上限，0 自动
     size_t targetTris = 0;
@@ -186,7 +188,7 @@ inline QuadricF& QuadricF::operator+=(const QuadricD& o) {
 
 using Quadric = QuadricF;
 
-enum : uint8_t { LOCKED = 1, BORDER = 2, DEAD = 4, PERMLOCK = 8, UVSEAM = 16, UVPIN = 32 };
+enum : uint8_t { LOCKED = 1, BORDER = 2, DEAD = 4, PERMLOCK = 8, UVSEAM = 16, UVPIN = 32, PARTSEAM = 64 };
 
 // 单个分块内顶点的热数据：打包成正好 64 字节（1 条 CPU 缓存行），消除折叠循环中 5 个分离数组的缓存缺失
 struct alignas(64) PartVert {
@@ -259,6 +261,7 @@ inline void heapMake(std::vector<HeapE>& h) {
 }
 
 struct Part {
+    bool replaying = false; // 渐进 LOD 缓存回放时，下一条边已确定，不构建候选堆
     std::vector<double> travel;
     const DecimateOptions* opt = nullptr;
     bool hasCol = false;
@@ -338,7 +341,7 @@ struct Part {
             pv.q = g.Q[v];
             pv.stamp = 0;
             pv.mask = hasMask ? g.M[v] : 65535;
-            pv.fl = (g.fl[v] & (BORDER | PERMLOCK | UVSEAM | UVPIN)) | ((seam[v] || (g.fl[v] & PERMLOCK)) ? LOCKED : 0);
+            pv.fl = (g.fl[v] & (BORDER | PERMLOCK | UVSEAM | UVPIN)) | ((g.fl[v] & PERMLOCK) ? LOCKED : 0) | (seam[v] ? PARTSEAM : 0);
             if (hasCol) memcpy(&col[i * 4], &g.Col[size_t(v) * 4], 8);
         }
         if (hasUV) {
@@ -423,7 +426,8 @@ struct Part {
         uint8_t fa = V[a].fl, fb = V[b].fl;
         bool la = (fa & (LOCKED | UVPIN)) != 0, lb = (fb & (LOCKED | UVPIN)) != 0;
         if (la && lb) return false;
-        // 分块接缝的局部邻域不完整。严格模式下不向锁定点合并，避免跨块重复面、位移漏计。
+        // 接缝两侧各自只看到部分邻域。禁止在这一遍折向接缝，下一遍错开网格再处理。
+        if ((fa | fb) & PARTSEAM) return false;
         if (((fa | fb) & LOCKED) && (!travel.empty() || opt->preset == 2)) return false;
         u = a; v = b;
         if (lb) std::swap(u, v);
@@ -601,7 +605,7 @@ struct Part {
                 mark[w] = gv;
             }
         if (common != shared) return 0;
-        if ((!travel.empty() || opt->preset == 2) && !preservesLinks(u, v, sh, shared)) return 0;
+        if (!preservesLinks(u, v, sh, shared)) return 0;
         double bound = 0;
         if (!travel.empty()) {
             auto moved = [&](uint32_t i) {
@@ -709,6 +713,7 @@ struct Part {
         vv.fl |= DEAD;
         vu.stamp++;
         alive -= shared;
+        if (replaying) return shared;
         nbrsOf(u, tmp, Nu);  // tmp 正好是 u 现在的三角形
         for (uint32_t w : Nu) {
             uint32_t a, b; double y[3], c;
@@ -807,6 +812,9 @@ inline Ctx makeCtxImpl(MeshRef&& m, const DecimateOptions& o, int threads) {
     constexpr bool consume = !std::is_const_v<std::remove_reference_t<MeshRef>>;
     Ctx g;
     size_t nv = m.nv(), nt = m.nt();
+    if (o.sides && o.sides->size() != nt) throw std::runtime_error("轮廓数据与网格不符");
+    if (o.protectedVertices && o.protectedVertices->size() != nv)
+        throw std::runtime_error("保护点数量与网格不符");
     parCopy(g.P, m.P, threads);
     if constexpr (consume) { std::vector<float>().swap(m.P); }
     parCopy(g.T, m.T, threads);
@@ -933,6 +941,11 @@ inline Ctx makeCtxImpl(MeshRef&& m, const DecimateOptions& o, int threads) {
             if (j - i == 1) { f |= BORDER; edgePlane(ep[i].w, ep[i].t, o.borderWeight); }
             else if (j - i > 2) f |= PERMLOCK;
             else {
+                if (o.sides) {
+                    uint8_t a = (*o.sides)[ep[i].t], b = (*o.sides)[ep[i+1].t];
+                    if ((a & (b >> 3)) || (b & (a >> 3)) || ((a | (a >> 3)) & 7) != ((b | (b >> 3)) & 7))
+                        f |= PERMLOCK;
+                }
                 if (features & 6) {
                     double a[3], b[3];
                     tnorm(ep[i].t, a);
@@ -989,8 +1002,9 @@ inline Ctx makeCtxImpl(MeshRef&& m, const DecimateOptions& o, int threads) {
             i = j;
         }
         if ((f & BORDER) && (f & UVSEAM)) f |= UVPIN;
-        if ((features & 4) && (f & BORDER)) f |= PERMLOCK;
+        if (((features & 4) || o.sides) && (f & BORDER)) f |= PERMLOCK;
         if (creases == 1 || creases >= 3) f |= PERMLOCK;
+        if (o.protectedVertices && (*o.protectedVertices)[v]) f |= PERMLOCK;
         g.Q[v] = q.toFloat();
         g.fl[v] = f;
     });
@@ -1374,19 +1388,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
                 h.fl[s] = seamFl[s];
             });
         }
-        // 接缝点的误差累积：各块里的增量加回去（并行算增量，再按块号顺序加，和串行的加法顺序一样）
-        std::vector<std::vector<std::pair<uint32_t, QuadricD>>> dq(nparts);
-        parallelFor(nparts, threads, 1, [&](size_t p) {
-            for (const PartVert& pv : parts[p].V) {
-                uint32_t v = pv.gid;
-                if (seam[v]) {
-                    uint32_t s = seamId[v];
-                    dq[p].push_back({s, pv.q.toDouble() - seamQ[s].toDouble()});
-                }
-            }
-        });
-        for (auto& L : dq)
-            for (auto& [s, d] : L) h.Q[s] += d;
+        // 本遍分块接缝不参与折叠，位置、属性和误差矩阵均沿用原值。
         parallelFor(nparts, threads, 1, [&](size_t p) {
             Part& P = parts[p];
             std::vector<uint32_t> nid(P.V.size(), UINT32_MAX);

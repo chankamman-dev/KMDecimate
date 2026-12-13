@@ -37,6 +37,23 @@ def field(text, size, what):
     return b + b"\0" * (size - len(b))
 
 
+def validate_job_fields(script):
+    """Keep the recovery text, VarSave task and remesh defaults in sync."""
+    if "[VarDef,kdJob(28),0]" not in script:
+        raise SystemExit("插件与 1.0 任务字段数量不一致")
+    order = [int(k) for k in re.findall(r"\[VarSet,kdLine,\[StrMerge,kdJob\((\d+)\)", script)]
+    if order != [1, 2, 3, 4, 10, 11, 12, 13, 14, 8, 9, 7, *range(15, 28)]:
+        raise SystemExit("job.txt 后备字段顺序不正确")
+    reset = script.partition("[RoutineDef,kdResetJob,")[2].partition("\n]")[0]
+    defaults = [(int(k), int(v)) for k, v in re.findall(r"\[VarSet,kdJob\((\d+)\),(\d+)\]", reset)]
+    if defaults != [(i, int(i in (15, 27))) for i in range(15, 28)]:
+        raise SystemExit("1.0 任务默认值不完整")
+    for routine in ("kdWriteJob", "kdPreDecimate"):
+        body = script.partition("[RoutineDef," + routine + ",")[2].partition("\n]")[0]
+        if not 0 <= body.find("[RoutineCall,kdResetJob]") < body.find("[RoutineCall,kdSaveJob]"):
+            raise SystemExit(routine + " 没有在写入前重置生产选项")
+
+
 def build_lang(out):
     rows = {}
     with open(os.path.join(ZB, "lang_zh.tsv"), encoding="utf-8") as f:
@@ -52,6 +69,7 @@ def build_lang(out):
     n = max(max(rows) + 1, 16)
     with open(os.path.join(ZB, "KMDecimate.txt"), encoding="ascii") as f:
         script = f.read()
+    validate_job_fields(script)
     for key, idx in re.findall(r'\[VarSet,kdTmp,"Zplugin:KM Decimate:([^"]+)"\]\[VarSet,kdLI,(\d+)\]\[RoutineCall,kdLabel\]', script):
         if int(idx) not in rows or rows[int(idx)][0] != key:
             raise SystemExit("语言包按钮与脚本不一致：%s（序号 %s）" % (key, idx))

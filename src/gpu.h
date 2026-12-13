@@ -38,7 +38,7 @@ class GpuGrid {
     int (WINAPI *clReleaseContext)(Handle){};
 
     HMODULE lib = nullptr;
-    Handle ctx{}, queue{}, program{}, kernel{};
+    Handle ctx{}, queue{}, program{}, kernel{}, sides{};
     char message[256] = "not attempted";
     Bits deviceBytes = 0, allocationLimit = 0;
     bool failed = false;
@@ -124,6 +124,17 @@ __kernel void grid(__global const float* p, __global const uint* t, __global uin
     uint c = axis(p + 2, v, z, off, cell, nz);
     out[i] = (a * ny + b) * nz + c;
 }
+// 按三个正交视向计算三角形朝向，零分量单独处理，避免整块平面被锁住。
+__kernel void facing(__global const float* p, __global const uint* t, __global uchar* result) {
+    size_t i = get_global_id(0);
+    uint3 v = vload3(i, t);
+    double3 a = convert_double3(vload3(v.x,p));
+    double3 b = convert_double3(vload3(v.y,p)) - a;
+    double3 c = convert_double3(vload3(v.z,p)) - a;
+    double3 n = b.yzx*c.zxy - b.zxy*c.yzx;
+    result[i] = (n.x>0) | ((n.y>0)<<1) | ((n.z>0)<<2) |
+                ((n.x<0)<<3) | ((n.y<0)<<4) | ((n.z<0)<<5);
+}
 )CLC";
         program = clCreateProgramWithSource(ctx, 1, &source, nullptr, &rc);
         if (!program) return fail("OpenCL program", rc);
@@ -142,6 +153,7 @@ public:
     GpuGrid(const GpuGrid&) = delete;
     GpuGrid& operator=(const GpuGrid&) = delete;
     ~GpuGrid() {
+        if (sides) clReleaseKernel(sides);
         if (kernel) clReleaseKernel(kernel);
         if (program) clReleaseProgram(program);
         if (queue) clReleaseCommandQueue(queue);
@@ -149,6 +161,33 @@ public:
         if (lib) FreeLibrary(lib);
     }
     const char* status() const { return message; }
+
+    bool facing(const float* p, size_t nv, const U* t, size_t nt, uint8_t* out) {
+        if (failed || !nv || !nt || nv > UINT32_MAX/3 || nt > UINT32_MAX/3) return false;
+        if (!kernel && !init()) return false;
+        int rc = 0;
+        if (!sides) sides = clCreateKernel(program, "facing", &rc);
+        if (!sides) return fail("OpenCL normal signs", rc);
+        size_t sizes[3] = {nv * 12, nt * 12, nt};
+        if (sizes[0] + sizes[1] + nt > std::min<Bits>(deviceBytes/4, 3ull<<30) ||
+            std::max(sizes[0],sizes[1]) > allocationLimit) return fail("GPU memory budget");
+        struct Buffers {
+            GpuGrid& owner;
+            Handle mem[3]{};
+            ~Buffers() { for (Handle h : mem) if (h) owner.clReleaseMemObject(h); }
+        } b{*this};
+        void* host[] = {const_cast<float*>(p), const_cast<U*>(t), nullptr};
+        for (U i=0;i<3;i++) {
+            b.mem[i] = clCreateBuffer(ctx,i==2 ? 2 : 36,sizes[i],host[i],&rc);
+            if (!b.mem[i]) return fail("OpenCL contour buffer", rc);
+            rc = clSetKernelArg(sides,i,sizeof(Handle),&b.mem[i]);
+            if (rc) return fail("OpenCL contour args", rc);
+        }
+        rc = clEnqueueNDRangeKernel(queue,sides,1,nullptr,&nt,nullptr,0,nullptr,nullptr);
+        if (rc) return fail("OpenCL contour", rc);
+        rc = clEnqueueReadBuffer(queue,b.mem[2],1,0,nt,out,0,nullptr,nullptr);
+        return !rc || fail("OpenCL contour read",rc);
+    }
 
     // 输入为已验证的 Mesh。denseOf 初始全 UINT32_MAX，失败时保持不变，chunkOf 可由 CPU 覆盖。
     bool assign(const float* p, size_t nv, const U* t, size_t nt, const float* lo, double off,

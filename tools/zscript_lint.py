@@ -16,12 +16,12 @@ KNOWN = {
     "Exit", "Delay", "IGet", "ISet", "IPress", "IExists", "IGetMax", "IGetTitle", "Note", "NoteBar",
     "StrMerge", "StrLength", "StrExtract", "StrFind", "StrFromAsc", "StrToAsc", "FileExists", "FileNameResolvePath",
     "FileNameSetNext", "FileExecute", "MemCreate", "MemDelete", "MemWriteString", "MemReadString", "MemCopy",
-    "MemSaveToFile", "MemCreateFromFile", "MemGetSize", "MemResize", "ZBrushInfo", "MemRead", "IColorSet",
+    "MemSaveToFile", "MemCreateFromFile", "MemGetSize", "MemResize", "MVarDef", "MVarGet", "MVarSet", "ZBrushInfo", "MemRead", "IColorSet",
     "IGetStatus", "IEnable", "SubToolGetActiveIndex", "SubToolGetFolderIndex", "SubToolGetStatus", "SubToolSetStatus", "SubToolSelect",
     "SubToolGetCount", "IKeyPress", "Mesh3DGet",
 }
 MEM_CMDS = {"MemCreate", "MemDelete", "MemWriteString", "MemReadString", "MemSaveToFile", "MemCreateFromFile",
-            "MemGetSize", "MemResize", "MemRead"}
+            "MemGetSize", "MemResize", "MVarDef", "MVarGet", "MVarSet", "MemRead"}
 PREFIX = "kd"
 
 

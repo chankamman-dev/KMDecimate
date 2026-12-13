@@ -217,9 +217,12 @@ if (-not $Force -and (Get-Process ZBrush -ErrorAction SilentlyContinue)) {
     Read-Host '关闭后按回车继续' | Out-Null
     if (Get-Process ZBrush -ErrorAction SilentlyContinue) { Say 'ZBrush 还在运行，已退出。' Red; Pause-End; exit 1 }
 }
-# 减面程序还在运行时它的文件被占用，先结束它
-if (-not $Force) { Get-Process KMDecimate -ErrorAction SilentlyContinue | Stop-Process -Force }
-Start-Sleep -Milliseconds 300
+# 升级时不终止正在执行的任务。
+if (-not $Force -and (Get-Process KMDecimate -ErrorAction SilentlyContinue)) {
+    Say '减面程序正在运行。请等待任务完成后重试。' Red
+    Pause-End
+    exit 1
+}
 
 $ok = $true
 foreach ($t in $targets) {
@@ -237,3 +240,4 @@ elseif ($ok) {
     Say '卸载完成。设置和临时文件还留在 C:\Users\Public\KMDecimate\，不需要的话可以手动删除。' Green
 }
 Pause-End
+if (-not $ok) { exit 1 }

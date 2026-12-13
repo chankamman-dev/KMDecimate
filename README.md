@@ -16,7 +16,39 @@
 
 ---
 
+## KM 减面大王 1.0.0
+
+[下载 Windows 安装包](https://github.com/chankamman-dev/KMDecimate/releases/tag/v1.0.0) · [使用说明](src/installer/使用说明.txt)
+
+首次试用建议保存工程，打开「保留原物体」，从标准模式开始。需要保护曲率与锐边时选择预设 1，打印模型可试预设 2。薄壁、轮廓、误差复核、网格检查和 LOD 默认关闭。
+
+| 功能 | 使用方法与边界 |
+|---|---|
+| 智能批量 | 设置批量总面数，单位为万三角面。第一轮分析几何和颜色，第二轮按配额减面。可提高当前子工具权重。保护条件可能使结果超过目标。 |
+| 尺寸与薄壁 | 用已知毫米长度除以对应的 GoZ 导出长度，填入「每单位毫米数」。薄壁检测沿面法线寻找相对表面，窄缝也可能被保护。轮廓保护按 X、Y、Z 三个方向计算。 |
+| 表面误差 | 双向采样复核，超限时提高面数再试。采样无法保证覆盖整个曲面。位移上限仍使用 GoZ 坐标单位。 |
+| 检查与清理 | 报告退化面、重复面、边界、非流形边、绕向和自相交。清理仅删除重复面和零面积面。打印前仍需核对壁厚、封闭性和自交。 |
+| 渐进式 LOD | 可一次生成 2–5 级，最粗一级回导。全局折叠队列首次计算较慢，缓存支持再次生成。与表面误差复核互斥。 |
+| 硬件 | 默认使用 CPU，轮廓计算支持 AVX2 自动选择。OpenCL 为可选实验，设备不可用时回退 CPU。显存传输可能使总耗时增加。 |
+
+同一台电脑一次只运行一个任务。日志位于 `C:\Users\Public\KMDecimate\work\log.txt`。LOD 模型和缓存留在其同级的 `LOD` 目录，其他本机账户可能有读取权限。
+
+### 1.0.0 与 0.4.0 实测
+
+Windows、i7-13700KF、24 线程。两版交替运行各 3 次，取核心计算时间和进程峰值提交内存的中位数。目标 5%，命令行参数 `--percent 5 --color 30 --coloredge 30`，使用 CPU 标准模式。耗时不含 ZBrush 导出、回导和磁盘读写。
+
+| 输入三角面 | 0.4.0 耗时 | 1.0.0 耗时 | 0.4.0 峰值 | 1.0.0 峰值 |
+|---:|---:|---:|---:|---:|
+| 3,000,736 | 0.382 s | 0.372 s | 576 MiB | 426 MiB |
+| 34,008,820 | 6.186 s | 4.965 s | 6,551 MiB | 4,798 MiB |
+| 48,011,776 | 5.112 s | 4.420 s | 8,756 MiB | 6,565 MiB |
+| 102,026,460 | 14.426 s | 13.404 s | 19,360 MiB | 14,227 MiB |
+
+最后一组由三份错开放置的 3401 万面模型构成。3401 万面样本每版最后一次输出用 20 万点双向采样，RMS 从 8.93×10⁻⁴ 变为 9.01×10⁻⁴ 个模型单位，RGB 平均误差从 0.220 变为 0.211。不同模型、调度和保护设置会改变结果。
+
 ## 与 ZBrush 自带减面大师 (Decimation Master) 对比
+
+以下对比图、旧面板和历史跑分保留用于说明 0.4.0 及更早版本。1.0.0 的选项和测试条件见上文。
 
 <p align="center">
   <img src="assets/vs_decimation_master.svg" width="100%" alt="KM Decimate 0.4.0 vs ZBrush 默认减面大师 (Decimation Master) 全方位对比" />
@@ -186,7 +218,7 @@ flowchart LR
 ### 核心设计要点
 
 1. **为什么分块并行还能保持全局自适应？**
-   - 每个分块（默认约 `30,000` 三角面，使单块工作集留在 CPU 缓存内）锁定分块交界处的接缝顶点，各自独立维护 4 叉最小堆并行折叠。
+   - 每个分块（自动目标约为 12,000 或 30,000 个三角面，密集区域会再细分）锁定分块交界处的接缝顶点，各自独立维护 4 叉最小堆并行折叠。
    - **所有分块共享同一个全局误差阈值 $\tau$**，一轮一轮按分位数往上抬升——曲率大、颜色变化剧烈或有遮罩的地方误差大，自然晚折叠、多留面，不会出现“每块死板按固定比例平均删面”的问题。
    - 每一遍最多减到当前面数的 $1/4$，下一遍将三维空间切块网格**错开半格（$0.5 \times \text{cell}$）**，上一遍锁住的接缝就落入新分块内部被正常折叠消除。
 
@@ -258,8 +290,12 @@ flowchart LR
 # 1. 编译全部可执行文件到 bin\（静态链接，x86-64-v2 通用指令集）
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 2. 运行 24 项离线自动化回归测试（含 ZScript 静态语法检查）
+# 2. 运行离线自动化回归测试（含 ZScript 静态语法检查）
 py -3 -X utf8 tools\test_decimate.py
+foreach ($suite in 'quality','release','spatial','panel','lod','gpu') {
+    py -3 -X utf8 "tools\test_$suite.py"
+    if ($LASTEXITCODE) { throw $suite }
+}
 
 # 3. 组装插件并安装到本机 ZBrush 2024 / 2026 目录
 py -3 -X utf8 tools\package.py --install
@@ -275,6 +311,12 @@ py -3 -X utf8 tools\package.py --zip
 ```powershell
 # 按百分比减面（同时保留顶点色、遮罩、UV 和组边界）
 .\bin\kmdec.exe input.GoZ output.GoZ --percent 10 --color 10 --coloredge 10 --mask 10 --uv 10 --groups 10
+
+# 以毫米设置薄壁和采样误差阈值。此例假设每单位 2 毫米
+.\bin\kmdec.exe input.GoZ result.GoZ --percent 10 --mm-per-unit 2 --wall-mm 0.8 --surface-mm 0.05 --audit 1
+
+# 三个 LOD 共用一条折叠序列。最后一级写入 result.GoZ
+.\bin\kmdec.exe input.GoZ result.GoZ --lod 50,25,10 --cache levels.kmc --uv 10
 
 # 按目标三角形数减面（--threads 1 可跑单线程全局堆对照组）
 .\bin\kmdec.exe input.obj output.obj --tris 150000 --uv 10

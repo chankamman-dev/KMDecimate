@@ -2,6 +2,7 @@
 // 只保留减面需要的东西：顶点、三角形、逐顶点颜色、逐面组。四边形和多边形按扇形拆成三角形。
 #pragma once
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <charconv>
 #include <cstdint>
@@ -181,6 +182,7 @@ inline Mesh readObj(const std::vector<char>& buf) {
                 skipSp();
                 float x = 0;
                 auto r = std::from_chars(p, e, x);
+                if (r.ec != std::errc{} || !std::isfinite(x)) throw std::runtime_error("OBJ 顶点坐标无效");
                 p = r.ptr;
                 m.P.push_back(x);
             }
@@ -368,6 +370,9 @@ inline void validateMeshIndices(const Mesh& m) {
             if (m.T[i] >= nv) { bad.store(true, std::memory_order_relaxed); break; }
     });
     if (bad.load()) throw std::runtime_error("网格面索引越界（文件可能已损坏）");
+    ioBlocks(m.P.size(), 64, [&](size_t, size_t s, size_t e) {
+        for (size_t i=s;i<e;++i) if (!std::isfinite(m.P[i])) throw std::runtime_error("GoZ 顶点坐标无效");
+    });
 }
 
 inline Mesh readGoz(const std::vector<char>& d) {
@@ -870,6 +875,7 @@ inline Mesh readStl(const std::vector<char>& d) {
         for (int k = 0; k < 3; k++) {
             float v[3];
             memcpy(v, d.data() + 84 + t * 50 + 12 + k * 12, 12);
+            for(float x:v) if (!std::isfinite(x)) throw std::runtime_error("STL 顶点坐标无效");
             ks[t * 3 + k] = {v[0], v[1], v[2], uint32_t(t * 3 + k)};
         }
     std::sort(ks.begin(), ks.end(), [](const K& a, const K& b) {
@@ -907,5 +913,6 @@ inline Mesh loadMesh(const std::wstring& path) {
 inline void saveMesh(const std::wstring& path, const Mesh& m) {
     auto e = lowerExt(path);
     if (e == L".goz") writeGozFile(path, m, "KMDecimate");
-    else writeAll(path, writeObj(m));
+    else if (e == L".obj") writeAll(path, writeObj(m));
+    else throw std::runtime_error("只支持 .obj 或 .GoZ 输出");
 }
