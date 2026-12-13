@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="288" height="50" viewBox="0 0 288 50" font-family="Segoe UI, Arial, Microsoft YaHei, PingFang SC, sans-serif">
+  <title>下载 Windows 安装包 ZIP</title>
+  <rect x=".5" y=".5" width="287" height="49" rx="10" fill="#66efcd" stroke="#20977e"/>
+  <path d="M27 14v15m-6-6 6 6 6-6m-15 6v6h18v-6" stroke="#0b2533" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.4"/>
+  <text x="132" y="31.5" fill="#0b2533" text-anchor="middle" font-weight="bold" font-size="17">下载 Windows 安装包</text>
+  <path d="M225 13v24" stroke="#299980"/>
+  <text x="255" y="31" fill="#0b3940" text-anchor="middle" font-weight="bold" font-size="16" letter-spacing="1">ZIP</text>
+</svg>

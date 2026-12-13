@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="260" viewBox="0 0 1080 260" font-family="Segoe UI, Arial, Microsoft YaHei, PingFang SC, sans-serif">
+  <title>3401 万面保留 5% 时，核心用时减少 19.7%，峰值提交内存减少 26.8%</title>
+  <defs>
+    <linearGradient id="mint">
+      <stop stop-color="#28c5bc"/>
+      <stop offset="1" stop-color="#70f5cd"/>
+    </linearGradient>
+  </defs>
+  <rect width="1080" height="260" rx="18" fill="#0c1926"/>
+  <path d="M540 35V225" stroke="#294052" stroke-width="2"/>
+  <g fill="#f3f8ff" font-size="28" font-weight="bold">
+    <text x="38" y="62">核心用时</text>
+    <text x="578" y="62">峰值提交内存</text>
+    <g text-anchor="end" fill="#6bf2d1">
+      <text x="496" y="62">−19.7%</text>
+      <text x="1036" y="62">−26.8%</text>
+    </g>
+  </g>
+  <g fill="#a3bbce" font-size="22" font-weight="500">
+    <text x="38" y="135">0.4.0</text>
+    <text x="578" y="135">0.4.0</text>
+    <g fill="#536e85">
+      <rect x="116" y="114" width="245" height="24" rx="5"/>
+      <rect x="656" y="114" width="245" height="24" rx="5"/>
+    </g>
+    <g text-anchor="end">
+      <text x="496" y="135">6.186 s</text>
+      <text x="1036" y="135">6,551 MiB</text>
+    </g>
+  </g>
+  <g fill="#eef7ff" font-size="22" font-weight="bold">
+    <text x="38" y="202">1.0.0</text>
+    <text x="578" y="202">1.0.0</text>
+    <g fill="url(#mint)">
+      <rect x="116" y="181" width="196.65" height="24" rx="5"/>
+      <rect x="656" y="181" width="179.44" height="24" rx="5"/>
+    </g>
+    <g text-anchor="end">
+      <text x="496" y="202">4.965 s</text>
+      <text x="1036" y="202">4,798 MiB</text>
+    </g>
+  </g>
+</svg>
