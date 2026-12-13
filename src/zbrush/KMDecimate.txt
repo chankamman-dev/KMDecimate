@@ -1,4 +1,4 @@
-// KM Decimate 0.4.0 - fast multi-threaded decimation (keeps polypaint, mask, UVs, polygroups; batch decimation)
+// KM Decimate 0.8.0 - fast multi-threaded decimation (keeps polypaint, mask, UVs, polygroups; batch decimation)
 // plus ZRemesh Project: keep the current state as history, ZRemesher to a target, subdivide, project the details back
 // ZBrush 2024 / 2026, ZScript only. Install: copy KMDecimate.txt and the KMDecimate folder into ZStartup\ZPlugs64.
 // ZBrush exports the subtool as GoZ, KMDecimate\KMDecimate.exe decimates it and writes a GoZ back, ZBrush imports it.
@@ -92,6 +92,12 @@
 [VarSet,kdSet5(1),0]
 [If,[FileExists,kdSet5Path],[VarLoad,kdSet5,kdSet5Path]]
 
+// Separate so existing 0.4 settings load unchanged. All options default to zero.
+// 0 preset  1/2/3/4 extra curvature/sharp/thin/small  5 max travel  6 budget in GiB  7 GPU
+[VarDef,kdAdvPath,"C:\Users\Public\KMDecimate\advanced.zvr"]
+[VarDef,kdAdv(8),0]
+[If,[FileExists,kdAdvPath],[VarLoad,kdAdv,kdAdvPath]]
+
 // ZBrush 2026 runs this whole script again before every button press, and redefining a switch or slider then
 // disables it and resets it to the value given in its definition. So: the slider values the user just set are read
 // back here, before the definitions; a switch never trusts its own on/off state (both of its commands mean "toggle");
@@ -104,10 +110,13 @@
 [VarDef,kdUpd(4),0]
 [VarSet,kdUpd(0),1]
 [VarSet,kdUpd(1),0]
-[VarSet,kdUpd(2),4]
+[VarSet,kdUpd(2),8]
 [VarSet,kdUpd(3),0]
 [If,[IExists,"Zplugin:KM Decimate:Percent"],[VarSet,kdSet(0),[IGet,"Zplugin:KM Decimate:Percent"]]]
 [If,[IExists,"Zplugin:KM Decimate:Color Detail"],[VarSet,kdSet3(1),[IGet,"Zplugin:KM Decimate:Color Detail"]]]
+[If,[IExists,"Zplugin:KM Decimate:Preset"],[VarSet,kdAdv(0),[IGet,"Zplugin:KM Decimate:Preset"]]]
+[If,[IExists,"Zplugin:KM Decimate:Max Travel"],[VarSet,kdAdv(5),[IGet,"Zplugin:KM Decimate:Max Travel"]]]
+[If,[IExists,"Zplugin:KM Decimate:Memory GiB"],[VarSet,kdAdv(6),[IGet,"Zplugin:KM Decimate:Memory GiB"]]]
 [If,[IExists,"Zplugin:KM Decimate:Target Polys"],[VarSet,kdSet2(0),[IGet,"Zplugin:KM Decimate:Target Polys"]]]
 [If,[IExists,"Zplugin:KM Decimate:SDiv Levels"],[VarSet,kdSet2(1),[IGet,"Zplugin:KM Decimate:SDiv Levels"]]]
 [If,[IExists,"Zplugin:KM Decimate:Target Faces"],[VarSet,kdSet2(2),[IGet,"Zplugin:KM Decimate:Target Faces"]]]
@@ -121,7 +130,8 @@
 //          5 what MemSaveToFile returned for job.txt (to find out why it failed)  6 run id (start time)
 //          7 target triangles (0 = use the percent; the remesh pre-decimation sets it)
 //          8 keep mask (1/0)  9 keep UVs (1/0)
-[VarDef,kdJob(10),0]
+//          10 preset  11 extra protection bits  12 max travel  13 GPU experiment  14 memory budget in MiB
+[VarDef,kdJob(15),0]
 // batch decimation state
 [VarDef,kdBAll,0]
 [VarDef,kdBSilent,0]
@@ -219,7 +229,9 @@
 [VarDef,kdPF,0]
 [VarDef,kdPT,0]
 [VarDef,kdPLast,0]
-[VarDef,kdIdle,0]
+[VarDef,kdWaitStart,0]
+[VarDef,kdHeart,0]
+[VarDef,kdNow,0]
 [VarDef,kdCanc,0]
 [VarDef,kdWS,""]
 [VarDef,kdWLoad,"Reading the mesh... "]
@@ -241,7 +253,7 @@
 [VarDef,kdLangPath,[FileNameResolvePath,"KMDecimate\lang_zh.bin"]]
 [If,[FileExists,kdLangPath],
 	[MemCreateFromFile,kdLangMem,kdLangPath]
-	[If,[MemGetSize,kdLangMem]>=4096,[VarSet,kdLangOK,1],[MemDelete,kdLangMem]]
+	[If,[MemGetSize,kdLangMem]>=19200,[VarSet,kdLangOK,1],[MemDelete,kdLangMem]]
 ]
 
 // kdLI -> kdTip / kdMsg (keep the English default when there is no language file)
@@ -280,6 +292,11 @@
 [RoutineDef,kdSave,
 	[RoutineCall,kdEnsureDirs]
 	[VarSave,kdSet,kdSetPath]
+]
+
+[RoutineDef,kdSaveAdv,
+	[RoutineCall,kdEnsureDirs]
+	[VarSave,kdAdv,kdAdvPath]
 ]
 
 [RoutineDef,kdDel,
@@ -344,6 +361,14 @@
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Color Detail"][RoutineCall,kdEnable]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Keep Mask"][RoutineCall,kdEnable]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Keep UVs"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Preset"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Curvature"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Sharp Edges"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Thin Sheets"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Small Parts"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Max Travel"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Memory GiB"][RoutineCall,kdEnable]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:GPU Test"][RoutineCall,kdEnable]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Target Polys"][RoutineCall,kdEnable]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:SDiv Levels"][RoutineCall,kdEnable]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Target Faces"][RoutineCall,kdEnable]
@@ -357,6 +382,14 @@
 		[ISet,"Zplugin:KM Decimate:Color Detail",kdSet3(1)]
 		[ISet,"Zplugin:KM Decimate:Keep Mask",kdSet5(0)]
 		[ISet,"Zplugin:KM Decimate:Keep UVs",kdSet5(1)]
+		[ISet,"Zplugin:KM Decimate:Preset",kdAdv(0)]
+		[ISet,"Zplugin:KM Decimate:Curvature",kdAdv(1)]
+		[ISet,"Zplugin:KM Decimate:Sharp Edges",kdAdv(2)]
+		[ISet,"Zplugin:KM Decimate:Thin Sheets",kdAdv(3)]
+		[ISet,"Zplugin:KM Decimate:Small Parts",kdAdv(4)]
+		[ISet,"Zplugin:KM Decimate:Max Travel",kdAdv(5)]
+		[ISet,"Zplugin:KM Decimate:Memory GiB",kdAdv(6)]
+		[ISet,"Zplugin:KM Decimate:GPU Test",kdAdv(7)]
 		[ISet,"Zplugin:KM Decimate:Target Polys",kdSet2(0)]
 		[ISet,"Zplugin:KM Decimate:SDiv Levels",kdSet2(1)]
 		[ISet,"Zplugin:KM Decimate:Target Faces",kdSet2(2)]
@@ -482,6 +515,15 @@
 	[VarSet,kdLine,[StrMerge,kdJob(3),""]][RoutineCall,kdAdd]
 	[VarSet,kdLine,[StrMerge,kdJob(4),""]][RoutineCall,kdAdd]
 	[VarSet,kdLine,"END"][RoutineCall,kdAdd]
+	// Extended fallback after END: preset, flags, max travel, GPU, MiB, mask, UVs, target.
+	[VarSet,kdLine,[StrMerge,kdJob(10),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(11),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(12),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(13),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(14),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(8),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(9),""]][RoutineCall,kdAdd]
+	[VarSet,kdLine,[StrMerge,kdJob(7),""]][RoutineCall,kdAdd]
 	[MemResize,kdJobM,kdWPos]
 	[VarSet,kdJob(5),[MemSaveToFile,kdJobM,[StrMerge,kdWork,"job.txt"],1]]
 	[MemDelete,kdJobM]
@@ -497,6 +539,11 @@
 	[VarSet,kdJob(7),0]
 	[VarSet,kdJob(8),kdSet5(0)]
 	[VarSet,kdJob(9),kdSet5(1)]
+	[VarSet,kdJob(10),kdAdv(0)]
+	[VarSet,kdJob(11),kdAdv(1)+(kdAdv(2)*2)+(kdAdv(3)*4)+(kdAdv(4)*8)]
+	[VarSet,kdJob(12),kdAdv(5)]
+	[VarSet,kdJob(13),kdAdv(7)]
+	[VarSet,kdJob(14),kdAdv(6)*1024]
 	[RoutineCall,kdSaveJob]
 ]
 
@@ -532,7 +579,8 @@
 	[VarSet,kdPT,-1]
 	[VarSet,kdPS,0]
 	[VarSet,kdPF,0]
-	[VarSet,kdIdle,0]
+	[VarSet,kdWaitStart,[ZBrushInfo,2]]
+	[VarSet,kdHeart,kdWaitStart]
 	[Loop,1000000,
 		[If,[FileExists,kdTmp],
 			[MemDelete,kdStM]
@@ -551,9 +599,11 @@
 			]
 			[MemDelete,kdPrM]
 		]
-		[If,kdPT!=kdPLast,[VarSet,kdPLast,kdPT][VarSet,kdIdle,0],[VarSet,kdIdle,kdIdle+1]]
-		[If,(kdPLast<0)&&(kdIdle>1200),[LoopExit]]
-		[If,(kdPLast>=0)&&(kdIdle>300),[LoopExit]]
+		// Measure heartbeat age in seconds so varying the poll interval preserves both timeouts.
+		[VarSet,kdNow,[ZBrushInfo,2]]
+		[If,kdPT!=kdPLast,[VarSet,kdPLast,kdPT][VarSet,kdHeart,kdNow]]
+		[If,(kdPLast<0)&&((kdNow-kdHeart)>120),[LoopExit]]
+		[If,(kdPLast>=0)&&((kdNow-kdHeart)>30),[LoopExit]]
 		[If,kdPS==1,
 			[If,kdPF>0,
 				[NoteBar,[StrMerge,kdWDec,INT(kdPF*100),"%",kdWEsc],kdPF],
@@ -564,7 +614,10 @@
 				[NoteBar,[StrMerge,kdWLoad,kdWEsc],0.01]
 			]
 		]
-		[Delay,0.1]
+		// Fast finish detection for small subtools and batches. Back off for long jobs.
+		[If,(kdNow-kdWaitStart)<0.4,[Delay,0.02],
+			[If,(kdNow-kdWaitStart)<2,[Delay,0.05],[Delay,0.1]]
+		]
 	]
 	[NoteBar,""]
 ]
@@ -870,6 +923,12 @@
 			[VarSet,kdJob(7),kdPreT]
 			[VarSet,kdJob(8),0]
 			[VarSet,kdJob(9),0]
+			// Keep the ZRemesher prepass independent of the decimation preset.
+			[VarSet,kdJob(10),0]
+			[VarSet,kdJob(11),0]
+			[VarSet,kdJob(12),0]
+			[VarSet,kdJob(13),0]
+			[VarSet,kdJob(14),0]
 			[RoutineCall,kdSaveJob]
 			[VarSet,kdTmp,kdJobZ]
 			[RoutineCall,kdLaunch]
@@ -1131,6 +1190,65 @@
 	[If,!kdBusy,[VarSet,kdSet5(1),1-kdSet5(1)][RoutineCall,kdSave5][RoutineCall,kdSyncUI]]
 ,0,0.5]
 
+[VarSet,kdTip,"0 standard, 1 curvature and sharp edges, 2 all protections and stricter topology checks. Manual switches add to presets."][VarSet,kdLI,66][RoutineCall,kdTipOf]
+[ISlider,"Zplugin:KM Decimate:Preset",kdAdv(0),1,0,2,kdTip,
+	[If,!kdBusy,[VarSet,kdAdv(0),[IGet,"Zplugin:KM Decimate:Preset"]][RoutineCall,kdSaveAdv]]
+,0,1]
+
+[VarSet,kdTip,"Keep more faces near changes in curvature. Also active in presets 1 and 2."][VarSet,kdLI,67][RoutineCall,kdTipOf]
+[ISwitch,"Zplugin:KM Decimate:Curvature",kdAdv(1),kdTip,
+	[If,!kdBusy,[VarSet,kdAdv(1),1-kdAdv(1)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]],
+	[If,!kdBusy,[VarSet,kdAdv(1),1-kdAdv(1)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]]
+,0,0.5]
+
+[VarSet,kdTip,"Favor sharp creases, endpoints and junctions. Also active in presets 1 and 2."][VarSet,kdLI,68][RoutineCall,kdTipOf]
+[ISwitch,"Zplugin:KM Decimate:Sharp Edges",kdAdv(2),kdTip,
+	[If,!kdBusy,[VarSet,kdAdv(2),1-kdAdv(2)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]],
+	[If,!kdBusy,[VarSet,kdAdv(2),1-kdAdv(2)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]]
+,0,0.5]
+
+[VarSet,kdTip,"Lock open rims and tight folds. No wall thickness measurement. Also active in preset 2."][VarSet,kdLI,69][RoutineCall,kdTipOf]
+[ISwitch,"Zplugin:KM Decimate:Thin Sheets",kdAdv(3),kdTip,
+	[If,!kdBusy,[VarSet,kdAdv(3),1-kdAdv(3)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]],
+	[If,!kdBusy,[VarSet,kdAdv(3),1-kdAdv(3)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]]
+,0,0.5]
+
+[VarSet,kdTip,"Lock disconnected components with at most 64 vertices. Also active in preset 2."][VarSet,kdLI,70][RoutineCall,kdTipOf]
+[ISwitch,"Zplugin:KM Decimate:Small Parts",kdAdv(4),kdTip,
+	[If,!kdBusy,[VarSet,kdAdv(4),1-kdAdv(4)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]],
+	[If,!kdBusy,[VarSet,kdAdv(4),1-kdAdv(4)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]]
+,0,0.5]
+
+[VarSet,kdTip,"Maximum cumulative vertex travel in GoZ units. 0 disables the limit. The result may have more faces than requested."][VarSet,kdLI,71][RoutineCall,kdTipOf]
+[ISlider,"Zplugin:KM Decimate:Max Travel",kdAdv(5),0.001,0,100,kdTip,
+	[If,!kdBusy,[VarSet,kdAdv(5),[IGet,"Zplugin:KM Decimate:Max Travel"]][RoutineCall,kdSaveAdv]]
+,0,1]
+
+[VarSet,kdTip,"Estimated worker memory budget in GiB. 0 selects automatic sizing. This is a preflight check, not a hard cap."][VarSet,kdLI,72][RoutineCall,kdTipOf]
+[ISlider,"Zplugin:KM Decimate:Memory GiB",kdAdv(6),0.25,0,256,kdTip,
+	[If,!kdBusy,[VarSet,kdAdv(6),[IGet,"Zplugin:KM Decimate:Memory GiB"]][RoutineCall,kdSaveAdv]]
+,0,1]
+
+[VarSet,kdTip,"Try GPU partitioning. CPU fallback if unavailable. May be slower. Off by default."][VarSet,kdLI,73][RoutineCall,kdTipOf]
+[ISwitch,"Zplugin:KM Decimate:GPU Test",kdAdv(7),kdTip,
+	[If,!kdBusy,[VarSet,kdAdv(7),1-kdAdv(7)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]],
+	[If,!kdBusy,[VarSet,kdAdv(7),1-kdAdv(7)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]]
+,0,0.5]
+
+[VarSet,kdTip,"Restore standard preset and turn off extra protections, travel limit and GPU. Return memory budget to auto."][VarSet,kdLI,74][RoutineCall,kdTipOf]
+[IButton,"Zplugin:KM Decimate:Reset Advanced",kdTip,
+	[VarSet,kdAdv(0),0]
+	[VarSet,kdAdv(1),0]
+	[VarSet,kdAdv(2),0]
+	[VarSet,kdAdv(3),0]
+	[VarSet,kdAdv(4),0]
+	[VarSet,kdAdv(5),0]
+	[VarSet,kdAdv(6),0]
+	[VarSet,kdAdv(7),0]
+	[RoutineCall,kdSaveAdv]
+	[RoutineCall,kdSyncUI]
+,0,0.5]
+
 [VarSet,kdTip,"Keep the current state as history, ZRemesher to the target, subdivide and project the details back level by level"][VarSet,kdLI,5][RoutineCall,kdTipOf]
 [IButton,"Zplugin:KM Decimate:ZRemesh Project",kdTip,
 	[RoutineCall,kdSyncUI]
@@ -1163,9 +1281,9 @@
 	[If,!kdBusy,[VarSet,kdSet4(0),[IGet,"Zplugin:KM Decimate:Pre Decimate"]][RoutineCall,kdSave4]]
 ,0,1]
 
-[VarSet,kdTip,"KM Decimate 0.4.0"][VarSet,kdLI,4][RoutineCall,kdTipOf]
+[VarSet,kdTip,"KM Decimate 0.8.0"][VarSet,kdLI,4][RoutineCall,kdTipOf]
 [IButton,"Zplugin:KM Decimate:About",kdTip,
-	[VarSet,kdMsg,"KM Decimate 0.4.0 - multi-threaded QEM decimation (polypaint, mask, UVs, batch) and ZRemesh Project. Log: C:\Users\Public\KMDecimate\work\log.txt"][VarSet,kdLI,16][RoutineCall,kdText]
+	[VarSet,kdMsg,"KM Decimate 0.8.0 - QEM decimation, detail and print presets, GPU experiment, ZRemesh Project. Log: C:\Users\Public\KMDecimate\work\log.txt"][VarSet,kdLI,16][RoutineCall,kdText]
 	[Note,kdMsg,,4]
 	[RoutineCall,kdSyncUI]
 ,0,0.5,,"KMDecimate\btn_about.psd",26]
@@ -1192,6 +1310,15 @@
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Color Detail"][VarSet,kdLI,35][RoutineCall,kdLabel]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Keep Mask"][VarSet,kdLI,56][RoutineCall,kdLabel]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Keep UVs"][VarSet,kdLI,57][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Preset"][VarSet,kdLI,66][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Curvature"][VarSet,kdLI,67][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Sharp Edges"][VarSet,kdLI,68][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Thin Sheets"][VarSet,kdLI,69][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Small Parts"][VarSet,kdLI,70][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Max Travel"][VarSet,kdLI,71][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Memory GiB"][VarSet,kdLI,72][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:GPU Test"][VarSet,kdLI,73][RoutineCall,kdLabel]
+	[VarSet,kdTmp,"Zplugin:KM Decimate:Reset Advanced"][VarSet,kdLI,74][RoutineCall,kdLabel]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:ZRemesh Project"][VarSet,kdLI,5][RoutineCall,kdLabel]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:Target Polys"][VarSet,kdLI,6][RoutineCall,kdLabel]
 	[VarSet,kdTmp,"Zplugin:KM Decimate:SDiv Levels"][VarSet,kdLI,7][RoutineCall,kdLabel]

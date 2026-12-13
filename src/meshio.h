@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <exception>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -62,7 +64,18 @@ struct ThreadPool {
             }).detach();
         }
     }
-    void work() {
+    std::mutex failureMutex;
+    std::exception_ptr failure;
+    void work() noexcept {
+        try { runChunks(); }
+        catch (...) {
+            // 任何工作线程分配失败都先排空屏障，再由主线程报告给 ZBrush。
+            next.store(total, std::memory_order_relaxed);
+            std::lock_guard<std::mutex> lock(failureMutex);
+            if (!failure) failure = std::current_exception();
+        }
+    }
+    void runChunks() {
         for (;;) {
             size_t s = next.fetch_add(step, std::memory_order_relaxed);
             if (s >= total) break;
@@ -100,6 +113,11 @@ struct ThreadPool {
             while ((cur = left.load(std::memory_order_acquire)) != 0) left.wait(cur, std::memory_order_acquire);
         }
         busy = false;
+        if (failure) {
+            auto error = failure;
+            failure = nullptr;
+            std::rethrow_exception(error);
+        }
     }
 };
 

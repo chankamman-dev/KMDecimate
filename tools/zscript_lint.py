@@ -99,6 +99,7 @@ def main(path):
 
     line = lambda off: text.count("\n", 0, off) + 1
     defined = {}     # 变量名 -> 定义位置
+    arrays = {}      # 数组名 -> 固定容量
     routines = {}    # 例程名 -> 参数
     mems = set()
 
@@ -109,6 +110,9 @@ def main(path):
         if cmd == "VarDef" and args and args[0] and args[0][0][0] == "raw":
             nm = re.match(r"[A-Za-z_]\w*", args[0][0][1]).group(0)
             defined.setdefault(nm, node["at"])
+            size = re.fullmatch(r"\w+\((\d+)\)", args[0][0][1])
+            if size:
+                arrays[nm] = int(size.group(1))
         if cmd in MEM_CMDS and args and args[0] and args[0][0][0] == "raw":
             mems.add(args[0][0][1])
         for a in args:
@@ -151,6 +155,10 @@ def main(path):
                         continue
                     if cmd == "FileNameSetNext" and "MemBlock:" in p[1]:
                         continue
+                    if not (cmd == "VarDef" and i == 0):
+                        for name, index in re.findall(r"\b(kd\w+)\((-?\d+)\)", p[1]):
+                            if name in arrays and not 0 <= int(index) < arrays[name]:
+                                errors.append("第 %d 行：%s(%s) 越界，数组长度 %d" % (line(p[2]), name, index, arrays[name]))
                     for ident in re.findall(r"[A-Za-z_]\w*", p[1]):
                         if not ident.startswith(PREFIX) or ident in params or ident in mems or ident in routines:
                             continue

@@ -5,6 +5,7 @@
 #include "update.h"
 #include <windows.h>
 #include <psapi.h>
+#include <condition_variable>
 
 static double peakCommitMiB() {
     PROCESS_MEMORY_COUNTERS_EX pmc{};
@@ -27,6 +28,7 @@ static void systemAvailMiB(double& phys, double& page) {
 
 static void usage() {
     printf("用法：kmdec 输入 输出 [--percent P | --tris N | --verts N] [--threads N] [--chunks K] [--part T] [--slack S] [--border W] [--groups W] [--color W] [--coloredge W] [--mask W] [--uv W]\n"
+           "  [--preset 0|1|2] [--protect 0..15] [--max-error 位移上限] [--gpu 0|1] [--memory-mib MiB]\n"
            "  --threads 1 = 经典单线程 QEM（对照组）；默认用全部逻辑核\n");
 }
 
@@ -63,6 +65,8 @@ struct Monitor {
     std::atomic<int> stage{0};
     std::atomic<size_t> toRemove{1};
     std::atomic<bool> done{false};
+    std::mutex sleepMutex;
+    std::condition_variable wake;
     std::thread th;
     explicit Monitor(const std::wstring& d) : dir(d) {
         GetAsyncKeyState(VK_ESCAPE);  // 忘掉点按钮之前按过的 Esc
@@ -84,14 +88,18 @@ struct Monitor {
                     fclose(f);
                     MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);  // 整个换掉，ZBrush 读不到写了一半的文件
                 }
-                Sleep(100);
+                std::unique_lock<std::mutex> lock(sleepMutex);
+                wake.wait_for(lock, std::chrono::milliseconds(100), [&]{ return done.load(); });
             }
         });
     }
-    ~Monitor() {
-        done = true;
+    void stop() {
+        if (!th.joinable()) return;
+        { std::lock_guard<std::mutex> lock(sleepMutex); done = true; }
+        wake.notify_one();
         th.join();
     }
+    ~Monitor() { stop(); }
 };
 
 // ZScript 的 VarSave 存下的数字数组：e9 03 00 00、元素个数（u32），每个元素是类型字节 'F' 加一个 float32
@@ -118,8 +126,57 @@ struct Job {
     double runId = -1;                // ZBrush 侧本次运行的编号（kdT0），用于精确关联 log.txt 与 zb_times.txt
     int groups = 0, threads = 0;
     int keepMask = 0, keepUV = 0;     // job.zvr 第 8/9 项（旧版 8 项任务默认为 0）
+    DecimateOptions options;
     std::string src;                  // 从哪读的，写进 log
 };
+
+// 二进制任务、文本后备和 CLI 共用参数验证，错误输入不允许悄悄变成“关闭保护”。
+static int discrete(double v, int limit) {
+    if (!std::isfinite(v) || v < 0 || v > limit || v != std::floor(v))
+        throw std::runtime_error("开关或整数参数越界");
+    return int(v);
+}
+static double amount(double v) {
+    if (!std::isfinite(v) || v < 0 || v > 1e12) throw std::runtime_error("数值参数越界");
+    return v;
+}
+static void advanced(DecimateOptions& o, double preset, double flags, double travel, double gpu, double memory) {
+    o.preset = discrete(preset, 2);
+    o.protect = discrete(flags, 15);
+    o.maxError = amount(travel);
+    o.gpu = discrete(gpu, 1) != 0;
+    o.memoryMiB = amount(memory);
+}
+
+// 加载后按实际顶点、面、属性计算预检预算。估计含输入，不是分配器硬上限。
+static double preflight(const Mesh& m, DecimateOptions& o) {
+    if (m.nt() > UINT32_MAX / 3 || m.nv() > UINT32_MAX / 3) throw std::runtime_error("网格超出 32 位索引范围");
+    if (m.nt() == 0) throw std::runtime_error("模型没有可用三角形");
+    // 随核数和模型大小选择块大小。用户传入 --part 时始终保留原值。
+    if (!o.partTris) {
+        int threads = o.threads > 0 ? o.threads : int(std::thread::hardware_concurrency());
+        o.partTris = m.nt() >= 4000000 && threads >= 8 ? 12000 : 30000;
+    }
+    double estimate = 32 + (m.nv() * (204.0 + (!m.C.empty() ? 16 : 0) + (!m.M.empty() ? 4 : 0) +
+                                   (o.maxError > 0 ? 16 : 0)) +
+                          m.nt() * (75.0 + (!m.G.empty() ? 4 : 0) + (!m.UV.empty() ? 48 : 0))) / 1048576.0;
+    double phys, page;
+    systemAvailMiB(phys, page);
+    double budget = o.memoryMiB;
+    if (page >= 0) {
+        PROCESS_MEMORY_COUNTERS pmc{};
+        GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc);
+        double current = pmc.PagefileUsage / 1048576.0;
+        double safe = current + page * 0.90;
+        budget = budget > 0 ? std::min(budget, safe) : safe;
+    }
+    if (budget > 0 && estimate > budget) {
+        char msg[256];
+        snprintf(msg, sizeof msg, "预计需 %.0f MiB，超过预检预算 %.0f MiB。请分开处理子工具或检查内存预算。", estimate, budget);
+        throw std::runtime_error(msg);
+    }
+    return estimate;
+}
 
 // job.txt（ASCII 行）：KMDEC1 / 输入 / 输出 / 百分比 / 保留组 / 线程数 / 顶点色 / END。
 // 顶点色：0 = 不保留；1–10 = 保留，数字是“颜色细节”。0.2 的 job 没有这一行，按 1 处理。
@@ -141,6 +198,20 @@ static Job readJobTxt(const std::wstring& path) {
     j.groups = atoi(L[4].c_str());
     j.threads = atoi(L[5].c_str());
     j.detail = L.size() < 7 || L[6] == "END" ? 1 : atof(L[6].c_str());
+    if (L.size() > 8) {
+        if (L[7] != "END" || L.size() < 16) throw std::runtime_error("job.txt 高级选项不完整");
+        auto number = [&](size_t k) {
+            const char* a = L[k].c_str();
+            char* end;
+            double v = strtod(a, &end);
+            if (end == a || *end) throw std::runtime_error("job.txt 高级选项格式错误");
+            return v;
+        };
+        advanced(j.options, number(8), number(9), number(10), number(11), number(12));
+        j.keepMask = discrete(number(13), 1);
+        j.keepUV = discrete(number(14), 1);
+        j.target = amount(number(15));
+    }
     j.src = "txt";
     return j;
 }
@@ -160,13 +231,17 @@ static Job readJob(const std::wstring& path, const std::wstring& dir) {
             j.in = dir + L"in.GoZ";
             j.out = dir + L"out.GoZ";
             j.percent = v[1];
-            j.groups = int(v[2]);
-            j.threads = int(v[3]);
+            j.groups = discrete(v[2], 1);
+            j.threads = discrete(v[3], 1024);
             j.detail = v[4];
             j.runId = v.size() > 6 ? double(v[6]) : -1.0;
             j.target = v.size() > 7 ? v[7] : 0;
-            j.keepMask = v.size() > 8 ? int(v[8]) : 0;
-            j.keepUV = v.size() > 9 ? int(v[9]) : 0;
+            j.keepMask = v.size() > 8 ? discrete(v[8], 1) : 0;
+            j.keepUV = v.size() > 9 ? discrete(v[9], 1) : 0;
+            if (v.size() > 10) {
+                if (v.size() < 15) throw std::runtime_error("job.zvr 高级选项不完整");
+                advanced(j.options, v[10], v[11], v[12], v[13], v[14]);
+            }
             char t[64];
             snprintf(t, sizeof t, "zvr jobtxt=%g", v.size() > 5 ? double(v[5]) : -999.0);
             j.src = t;
@@ -216,15 +291,16 @@ static void logZbTimes(const std::wstring& dir) {
 static int runJob(const std::wstring& jobPath) {
     std::wstring dir = jobPath.substr(0, jobPath.find_last_of(L"\\/") + 1);
     logZbTimes(dir);
+    kmd::gRemoved = 0;
+    kmd::gCancel = false;
+    Monitor mon(dir);
     auto finish = [&](const char* status, const std::string& note, const std::string& log) {
+        mon.stop(); // 发布完成标志后不再写共享的进度文件
         writeAll(dir + L"note.txt", note);
         FILE* f = _wfopen((dir + L"log.txt").c_str(), L"ab");
         if (f) { fwrite(log.data(), 1, log.size(), f); fclose(f); }
         writeAll(dir + L"status.txt", status);  // 最后写，ZBrush 一看到它就去读结果
     };
-    kmd::gRemoved = 0;
-    kmd::gCancel = false;
-    Monitor mon(dir);
     const char* stage = "read_job";
     size_t inTris = 0;
     double logPercent = 0, logTarget = 0, logRunId = -1;
@@ -237,7 +313,11 @@ static int runJob(const std::wstring& jobPath) {
         logPercent = percent;
         logTarget = job.target;
         logRunId = job.runId;
-        DecimateOptions o;
+        DecimateOptions o = job.options;
+        amount(job.target);
+        amount(job.percent);
+        amount(job.detail);
+        discrete(job.threads, 1024);
         o.fastExit = true;  // 减完写出结果就退出
         o.groupWeight = job.groups ? 10 : 0;
         o.maskWeight = job.keepMask ? 10.0 : 0.0;
@@ -263,9 +343,12 @@ static int runJob(const std::wstring& jobPath) {
         bool hadColor = !m.C.empty();
         bool hadMask = !m.M.empty();
         bool hadUV = !m.UV.empty();
-        if (!keepColor) m.C.clear();  // 只按形状减，结果不带 Polypaint
-        if (!job.keepMask) m.M.clear();
-        if (!job.keepUV) m.UV.clear();
+        if (!keepColor) std::vector<uint32_t>().swap(m.C);  // 只按形状减，结果不带 Polypaint
+        if (!job.keepMask) std::vector<uint16_t>().swap(m.M);
+        if (!job.keepUV) std::vector<float>().swap(m.UV);
+        stage = "preflight";
+        double estimate = preflight(m, o);
+        logPartTris = o.partTris;
         if (kmd::gCancel) throw kmd::Cancelled();
         o.targetTris = job.target > 0 ? size_t(job.target) : size_t(std::max(4.0, inTris * percent / 100));
         mon.toRemove = inTris > o.targetTris ? inTris - o.targetTris : 1;
@@ -282,19 +365,23 @@ static int runJob(const std::wstring& jobPath) {
         saveMesh(out, r);
         double tSave = kmd::secs(t2);
         double peakMiB = peakCommitMiB();
-        char note[512], log[768];
+        char note[768], log[1536];
         snprintf(note, sizeof note, "KM减面大王：%zu → %zu 面（%zu 点），计算 %.2f 秒（读 %.2f，写 %.2f，%d 线程）%s%s%s", inTris, r.nt(), r.nv(),
                  tDec, tLoad, tSave, st.threads,
                  !hadColor ? "" : keepColor ? "，保留了顶点色" : "，去掉了顶点色",
                  hadMask && job.keepMask ? "，保留了遮罩" : "",
                  hadUV && job.keepUV ? "，保留了 UV" : "");
+        std::string extra;
+        if (o.maxError > 0 && r.nt() > o.targetTris + 1) extra += "，保护限制下未达到目标面数";
+        if (o.gpu) extra += st.gpuCalls ? "，已使用 GPU 分块" : "，GPU 未启用，使用 CPU";
         snprintf(log, sizeof log,
-                 "%s percent=%g groups=%d color=%g had_color=%d mask=%d uv=%d in_tris=%zu out_tris=%zu load=%.3f decimate=%.3f save=%.3f passes=%zu threads=%d part=%zu peak_commit_mib=%.0f target=%.0f run=%.0f job=%s\r\n",
+                 "%s percent=%g groups=%d color=%g had_color=%d mask=%d uv=%d in_tris=%zu out_tris=%zu load=%.3f decimate=%.3f save=%.3f passes=%zu threads=%d part=%zu peak_commit_mib=%.0f target=%.0f run=%.0f job=%s preset=%d protect=%d max_error=%.9g max_travel=%.9g estimate_mib=%.0f budget_mib=%.0f gpu_calls=%d gpu_s=%.4f device=%s\r\n",
                  toUtf8(in).c_str(), percent, o.groupWeight > 0, keepColor ? detail : 0.0, hadColor,
                  hadMask && job.keepMask ? 1 : 0, hadUV && job.keepUV ? 1 : 0,
                  inTris, r.nt(), tLoad, tDec, tSave, st.passes.size(),
-                 st.threads, o.partTris, peakMiB, job.target, job.runId, job.src.c_str());
-        finish("1", note, log);
+                 st.threads, o.partTris, peakMiB, job.target, job.runId, job.src.c_str(),
+                 o.preset, o.features(), o.maxError, st.maxTravel, estimate, o.memoryMiB, st.gpuCalls, st.gpuTime, st.gpuStatus.c_str());
+        finish("1", std::string(note) + extra, log);
         return 0;
     } catch (kmd::Cancelled&) {
         char log[256];
@@ -336,36 +423,47 @@ int wmain(int argc, wchar_t** argv) {
         }
     }
     if (argc == 2 && (lowerExt(argv[1]) == L".txt" || lowerExt(argv[1]) == L".zvr")) return runJob(argv[1]);
-    if (argc < 3) { usage(); return 1; }
+    if (argc < 3 || argc % 2 == 0) { usage(); return 1; }
     std::wstring inPath = argv[1], outPath = argv[2];
     double percent = 10, tris = 0, verts = 0;
     DecimateOptions o;
     o.fastExit = true;  // 命令行减完写出结果就退出
-    for (int i = 3; i + 1 < argc; i += 2) {
-        std::wstring k = argv[i];
-        double v = _wtof(argv[i + 1]);
-        if (k == L"--percent") percent = v;
-        else if (k == L"--tris") tris = v;
-        else if (k == L"--verts") verts = v;
-        else if (k == L"--threads") o.threads = int(v);
-        else if (k == L"--chunks") o.chunksPerThread = int(v);
-        else if (k == L"--part") o.partTris = size_t(v);
-        else if (k == L"--slack") o.slack = v;
-        else if (k == L"--keep") o.keep = v;
-        else if (k == L"--seam") o.seamShare = v;
-        else if (k == L"--border") o.borderWeight = v;
-        else if (k == L"--groups") o.groupWeight = v;
-        else if (k == L"--color") o.colorWeight = v;
-        else if (k == L"--coloredge") o.colorEdge = v;
-        else if (k == L"--mask") o.maskWeight = v;
-        else if (k == L"--uv") o.uvWeight = v;
-        else { usage(); return 1; }
-    }
     try {
+        for (int i = 3; i + 1 < argc; i += 2) {
+            std::wstring k = argv[i];
+            wchar_t* end;
+            double v = wcstod(argv[i + 1], &end);
+            if (end == argv[i+1] || *end || !std::isfinite(v)) throw std::runtime_error("参数必须是有效数字");
+            amount(v);
+            if (k == L"--percent") percent = v;
+            else if (k == L"--tris") tris = v;
+            else if (k == L"--verts") verts = v;
+            else if (k == L"--threads") o.threads = discrete(v, 1024);
+            else if (k == L"--chunks") o.chunksPerThread = std::max(1, discrete(v, 4096));
+            else if (k == L"--part") o.partTris = size_t(v);
+            else if (k == L"--slack") o.slack = v;
+            else if (k == L"--keep") o.keep = v;
+            else if (k == L"--seam") o.seamShare = v;
+            else if (k == L"--border") o.borderWeight = v;
+            else if (k == L"--groups") o.groupWeight = v;
+            else if (k == L"--color") o.colorWeight = v;
+            else if (k == L"--coloredge") o.colorEdge = v;
+            else if (k == L"--mask") o.maskWeight = v;
+            else if (k == L"--uv") o.uvWeight = v;
+            else if (k == L"--preset") o.preset = discrete(v, 2);
+            else if (k == L"--protect") o.protect = discrete(v, 15);
+            else if (k == L"--max-error") o.maxError = v;
+            else if (k == L"--gpu") o.gpu = discrete(v, 1) != 0;
+            else if (k == L"--memory-mib") o.memoryMiB = v;
+            else { usage(); return 1; }
+        }
+        if (percent > 100 || verts > UINT32_MAX || tris > UINT32_MAX || o.keep > 1 || o.slack > 1)
+            throw std::runtime_error("参数超出允许范围");
         auto t0 = kmd::Clock::now();
         Mesh m = loadMesh(inPath);
         double tLoad = kmd::secs(t0);
         size_t inTris = m.nt(), inVerts = m.nv();
+        double estimate = preflight(m, o);
         if (verts > 0) o.targetTris = size_t(inTris * (verts / std::max<size_t>(1, inVerts)));
         else if (tris > 0) o.targetTris = size_t(tris);
         else o.targetTris = size_t(inTris * percent / 100);
@@ -382,9 +480,11 @@ int wmain(int argc, wchar_t** argv) {
         printf("减面（%d 线程）：%.3f 秒，其中准备 %.3f，峰值提交内存 %.0f MiB\n", st.threads, tDec, st.setup, peakMiB);
         for (size_t i = 0; i < st.passes.size(); i++) {
             auto& p = st.passes[i];
-            printf("  第%zu遍 %zu→%zu 面：%.3f 秒（%zu 块，接缝点 %zu，%d 轮，切块 %.3f，建堆 %.3f，合并 %.3f）\n", i + 1, p.fromTris, p.goal, p.time,
-                   p.parts, p.seamVerts, p.rounds, p.cut, p.build, p.merge);
+            printf("  第%zu遍 %zu→%zu 面：%.3f 秒（%zu 块，最大块 %zu，细分 %zu 块，接缝点 %zu，%d 轮，切块 %.3f，建堆 %.3f，合并 %.3f）\n", i + 1, p.fromTris, p.goal, p.time,
+                   p.parts, p.maxPart, p.refined, p.seamVerts, p.rounds, p.cut, p.build, p.merge);
         }
+        printf("OPTIONS preset=%d protect=%d max_error=%.12g max_travel=%.12g part=%zu estimate_mib=%.1f gpu_calls=%d gpu_s=%.4f device=%s\n",
+               o.preset, o.features(), o.maxError, st.maxTravel, o.partTris, estimate, st.gpuCalls, st.gpuTime, st.gpuStatus.c_str());
         printf("结果：%zu 顶点，%zu 三角形（目标 %zu）\n写出 %s：%.3f 秒\n", r.nv(), r.nt(), o.targetTris, toUtf8(outPath).c_str(), tSave);
         printf("TIMING load=%.3f decimate=%.3f save=%.3f in_tris=%zu out_tris=%zu out_verts=%zu passes=%zu peak_commit_mib=%.1f\n",
                tLoad, tDec, tSave, inTris, r.nt(), r.nv(), st.passes.size(), peakMiB);

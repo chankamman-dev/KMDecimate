@@ -7,16 +7,24 @@
 // threads=1 时退化成经典的单线程全局堆 QEM，用来做对照。
 #pragma once
 #include "meshio.h"
+#include "gpu.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <deque>
 #include <thread>
 
 struct DecimateOptions {
+    int preset = 0;            // 0 原始，1 细节，2 3D 打印
+    int protect = 0;           // 位开关叠加预设：1 曲率，2 锐边，4 薄片，8 小零件
+    double maxError = 0;       // 模型单位，0 关闭。约束原顶点随折叠的累计位移，不是采样的表面误差
+    int features() const { return protect | (preset == 2 ? 15 : preset == 1 ? 3 : 0); }
+    bool gpu = false;         // OpenCL 稠密网格分块实验，失败后整遍用 CPU 重算
+    double memoryMiB = 0;     // 计算前预估上限，0 自动
     size_t targetTris = 0;
     int threads = 0;            // 0 = 全部逻辑核
     int chunksPerThread = 6;    // 每个线程至少分到的块数（越多负载越均衡，接缝越多）
-    size_t partTris = 30000;    // 大模型按每块约这么多三角形切：块小、堆小，留在 CPU 缓存里（4800 万面快 1.5 倍）
+    size_t partTris = 0;    // 大模型按每块约这么多三角形切：块小、堆小，留在 CPU 缓存里（4800 万面快 1.5 倍）
     double slack = 0.15;        // 倒数第二遍停在目标 ×(1+slack)，最后一遍错开网格收尾
     double keep = 0.25;         // 每一遍最多减到当前面数的这个比例
     double seamShare = 0.15;    // 接缝点最多占这一遍目标顶点数的比例，超了就少切几块
@@ -33,11 +41,16 @@ struct DecimateOptions {
 
 struct PassStat {
     size_t fromTris = 0, goal = 0, parts = 0, seamVerts = 0;
+    size_t maxPart = 0, refined = 0;
     int rounds = 0;
     double time = 0, merge = 0, cut = 0, build = 0;
 };
 
 struct DecimateStats {
+    int gpuCalls = 0;
+    std::string gpuStatus = "off";
+    double gpuTime = 0;
+    double maxTravel = 0;      // 非零 maxError 下，所有存活代表点的位移上界最大值
     double setup = 0;
     std::vector<PassStat> passes;
     int threads = 1;
@@ -189,6 +202,7 @@ static_assert(sizeof(PartVert) == 64, "PartVert should fit in one 64B cache line
 
 // 一遍处理用的全局网格（只含存活的顶点和三角形）
 struct Ctx {
+    Buf<double> travel;       // 选用位移限制才分配，跨遍保存每个代表点的最大累计路程
     Buf<float> P;
     Buf<Quadric> Q;
     Buf<uint16_t> Col;  // 4 × nv（8.8 定点，0..65280，比 float[4] 省一半内存），可空
@@ -205,7 +219,10 @@ inline bool uvSame(const float* a, const float* b, float eps = 1e-5f) {
     return std::fabs(a[0] - b[0]) <= eps && std::fabs(a[1] - b[1]) <= eps;
 }
 
-struct HeapE { float cost; uint32_t a, b, sa, sb; };
+// 两端版本只增不减；每次成功折叠恰有一个顶点版本 +1，折叠次数 < 块内顶点数。
+// 故版本和不会回绕，且与分别比较两个版本等价。每条候选边节省 4 字节。
+struct HeapE { float cost; uint32_t a, b, stampSum; };
+static_assert(sizeof(HeapE) == 16);
 // 4 叉最小堆：比 std 的二叉堆浅一半，4 个孩子挨着放，弹出时少一半缓存缺失
 inline void heapDown(std::vector<HeapE>& h, size_t i) {
     size_t n = h.size();
@@ -242,6 +259,7 @@ inline void heapMake(std::vector<HeapE>& h) {
 }
 
 struct Part {
+    std::vector<double> travel;
     const DecimateOptions* opt = nullptr;
     bool hasCol = false;
     bool hasMask = false;
@@ -261,11 +279,19 @@ struct Part {
     bool valid(const HeapE& e) const {
         const PartVert& va = V[e.a];
         const PartVert& vb = V[e.b];
-        return !((va.fl | vb.fl) & DEAD) && va.stamp == e.sa && vb.stamp == e.sb;
+        return !((va.fl | vb.fl) & DEAD) && va.stamp + vb.stamp == e.stampSum;
     }
     void push(const HeapE& e) {
         if (e.cost <= tauCur) heapPush(heap, e);
-        else over.push_back(e);
+        else {
+            if (over.size() == over.capacity() && over.size() >= 1024) {
+                // 高细节块经常只差几条边就要扩容一倍。先回收已经失效的边，不改变有效边顺序。
+                std::erase_if(over, [&](const HeapE& old) { return !valid(old); });
+                if (over.size() > over.capacity() * 7 / 8)
+                    over.reserve(over.capacity() + over.capacity() / 4);
+            }
+            over.push_back(e);
+        }
     }
     std::vector<uint32_t> Tu, Tv, Nu, tmp;
     std::vector<uint32_t> mark;  // nbrsOf / 连接条件用的访问标记，值是 gen
@@ -284,6 +310,12 @@ struct Part {
         while ((size_t(1) << bits) < g.nv()) bits++;
         radixHigh(rk, rk2, bits);
         V.clear();
+        // 64 字节对齐的顶点是块内最大数组。用有序键精确计数，避免几何扩容的瞬时双份内存。
+        if (!rk.empty() && V.capacity() < m * 3) {
+            size_t count = 1;
+            for (size_t i = 1; i < rk.size(); ++i) count += (rk[i] >> 32) != (rk[i-1] >> 32);
+            V.reserve(count);
+        }
         tri.resize(m * 3);
         for (uint64_t key : rk) {
             uint32_t v = uint32_t(key >> 32);
@@ -296,10 +328,12 @@ struct Part {
         }
         size_t n = V.size();
         mark.assign(n, 0); gen = 0;
+        if (!g.travel.empty()) travel.resize(n); else travel.clear();
         if (hasCol) col.resize(n * 4); else col.clear();
         for (size_t i = 0; i < n; i++) {
             PartVert& pv = V[i];
             uint32_t v = pv.gid;
+            if (!travel.empty()) travel[i] = g.travel[v];
             memcpy(pv.p, &g.P[size_t(v) * 3], 12);
             pv.q = g.Q[v];
             pv.stamp = 0;
@@ -324,10 +358,16 @@ struct Part {
         pool.resize(s);
         for (size_t t = 0; t < m; t++)
             for (int k = 0; k < 3; k++) { uint32_t v = tri[t * 3 + k]; pool[aS[v] + aN[v]++] = uint32_t(t); }
+    }
+
+    // 在释放全局网格之后再分配候选边，避免两组大数组同时驻留。
+    void buildEdges() {
+        size_t n = V.size();
         // 初始边：此时 tdead 全为 0，直接读 pool 切片去重邻点，省掉 1700 万次 trisOf 拷贝
         heap.clear();
         over.clear();
         over.reserve(n * 3);
+        heap.reserve(n / 2);
         tauCur = -1;
         for (uint32_t a = 0; a < n; a++) {
             const uint32_t* L = &pool[aS[a]];
@@ -344,7 +384,7 @@ struct Part {
             for (uint32_t b : Nu) {
                 if (b < a) continue;
                 uint32_t u, v; double x[3], c;
-                if (plan(a, b, u, v, x, c)) over.push_back({float(c), a, b, 0, 0});
+                if (plan(a, b, u, v, x, c)) over.push_back({float(c), a, b, 0});
             }
         }
     }
@@ -383,6 +423,8 @@ struct Part {
         uint8_t fa = V[a].fl, fb = V[b].fl;
         bool la = (fa & (LOCKED | UVPIN)) != 0, lb = (fb & (LOCKED | UVPIN)) != 0;
         if (la && lb) return false;
+        // 分块接缝的局部邻域不完整。严格模式下不向锁定点合并，避免跨块重复面、位移漏计。
+        if (((fa | fb) & LOCKED) && (!travel.empty() || opt->preset == 2)) return false;
         u = a; v = b;
         if (lb) std::swap(u, v);
         else if (!la) {
@@ -429,7 +471,22 @@ struct Part {
                 dx[0] = t * e[0]; dx[1] = t * e[1]; dx[2] = t * e[2];
             }
         }
+        if (!travel.empty()) {
+            // 合并球半径 R = max(Ru + |x-u|, Rv + |x-v|)。若原最优点越界，
+            // 在允许插值时改试使两端累计位移相等的边上位置，平面网格也能充分减面。
+            const double ru = opt->maxError - travel[u], rv = opt->maxError - travel[v];
+            if (L2 > (ru + rv) * (ru + rv)) return false;
+            auto len2 = [](double a, double b, double c) { return a*a + b*b + c*c; };
+            if (len2(dx[0], dx[1], dx[2]) > ru * ru ||
+                len2(dx[0]-e[0], dx[1]-e[1], dx[2]-e[2]) > rv * rv) {
+                if (fixU || dc > 32.0 * 32.0 || L2 == 0) return false;
+                const double w = std::clamp(0.5 + 0.5 * (ru - rv) / std::sqrt(L2), 0.0, 1.0);
+                for (int j = 0; j < 3; j++) dx[j] = w * e[j];
+            }
+        }
         x[0] = pu[0] + dx[0]; x[1] = pu[1] + dx[1]; x[2] = pu[2] + dx[2];
+        // 拓扑和距离检查须使用真正写回网格的 float32 坐标。
+        if (!travel.empty() || opt->preset == 2) for (int j = 0; j < 3; j++) x[j] = float(x[j]);
         cost = std::max(0.0, q.eval(dx[0], dx[1], dx[2]));
         if (dc > 0) {
             // 颜色代价 = 权重 × 颜色差² × 边长⁴：和几何代价（面积 × 距离²）同量纲
@@ -468,7 +525,7 @@ struct Part {
         if (l0_2 == 0) return true;
         if (l1_2 == 0) return false;
         double dot = n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2];
-        double c = opt->flipCos;
+        double c = opt->preset == 2 ? std::max(0.8, opt->flipCos) : opt->flipCos;
         if (c >= 0) return dot > 0 && dot * dot > (c * c) * l0_2 * l1_2;
         if (dot >= 0) return true;
         return dot * dot < (c * c) * l0_2 * l1_2;
@@ -495,8 +552,36 @@ struct Part {
 
     bool has(uint32_t t, uint32_t v) const { return tri[t * 3] == v || tri[t * 3 + 1] == v || tri[t * 3 + 2] == v; }
 
+    // 只数公共邻点不能拦住四面体折成两张重合面。检查公共边，并防止孤立三角形、
+    // 耳部顶点等在删除共有面时失去最后一个代表点。
+    bool preservesLinks(uint32_t u, uint32_t v, const uint32_t sh[2], int shared) const {
+        if (Tu.size() + Tv.size() == size_t(shared * 2)) return false;
+        uint32_t opp[2];
+        for (int i = 0; i < shared; i++) {
+            uint32_t w = UINT32_MAX;
+            for (int j = 0; j < 3; j++) {
+                uint32_t a = tri[sh[i] * 3 + j];
+                if (a != u && a != v) w = a;
+            }
+            if (w == UINT32_MAX) return false;
+            opp[i] = w;
+            bool survives = false;
+            for (size_t k = 0; k < aN[w]; k++) {
+                uint32_t t = pool[aS[w] + k];
+                if (!tdead[t] && t != sh[0] && (shared == 1 || t != sh[1])) { survives = true; break; }
+            }
+            if (!survives) return false;
+        }
+        if (shared == 1) return true;
+        auto containsEdge = [&](const std::vector<uint32_t>& faces) {
+            for (uint32_t t : faces) if (has(t, opp[0]) && has(t, opp[1])) return true;
+            return false;
+        };
+        return opp[0] != opp[1] && !(containsEdge(Tu) && containsEdge(Tv));
+    }
+
     // 把 v 并进 u，u 移到 x。返回删掉的三角形数（0 = 拒绝）
-    int collapse(uint32_t u, uint32_t v, const double x[3]) {
+    int collapse(uint32_t u, uint32_t v, const double x[3], std::atomic<int64_t>* exact) {
         trisOf(u, Tu);
         trisOf(v, Tv);
         int shared = 0;
@@ -516,6 +601,17 @@ struct Part {
                 mark[w] = gv;
             }
         if (common != shared) return 0;
+        if ((!travel.empty() || opt->preset == 2) && !preservesLinks(u, v, sh, shared)) return 0;
+        double bound = 0;
+        if (!travel.empty()) {
+            auto moved = [&](uint32_t i) {
+                const float* p = V[i].p;
+                double a = x[0] - p[0], b = x[1] - p[1], c = x[2] - p[2];
+                return travel[i] + std::sqrt(a*a + b*b + c*c);
+            };
+            bound = std::max(moved(u), moved(v));
+            if (!(bound <= opt->maxError)) return 0;
+        }
         for (uint32_t t : Tv) if (!has(t, u) && !flipOk(t, v, x)) return 0;
         for (uint32_t t : Tu) if (!has(t, v) && !flipOk(t, u, x)) return 0;
 
@@ -567,7 +663,10 @@ struct Part {
             }
         }
 
+        // 最后一遍在所有检查通过后才领面数额度，一次折叠最多越过目标 1 面。
+        if (exact && exact->fetch_sub(shared, std::memory_order_relaxed) <= 0) return -1;
         // 生效
+        if (!travel.empty()) travel[u] = bound;
         if (hasCol) {
             for (int j = 0; j < 4; j++)
                 col[size_t(u) * 4 + j] = uint16_t(std::clamp(int(std::lround(col[size_t(u) * 4 + j] * (1.0 - s) + col[size_t(v) * 4 + j] * s)), 0, 65280));
@@ -614,7 +713,7 @@ struct Part {
         for (uint32_t w : Nu) {
             uint32_t a, b; double y[3], c;
             if (plan(u, w, a, b, y, c)) {
-                push({float(c), u, w, vu.stamp, V[w].stamp});
+                push({float(c), u, w, vu.stamp + V[w].stamp});
             }
         }
         return shared;
@@ -627,10 +726,11 @@ struct Part {
         bool stop = budget.load(std::memory_order_relaxed) <= 0;
         if (tau > tauCur) {
             // 新一轮：over 里过期的扔掉，够便宜的进堆（τ 只升不降，堆里剩下的仍然 ≤ τ）
+            bool initial = tauCur < 0;
             tauCur = tau;
             size_t w = 0, h0 = heap.size();
             for (const HeapE& e : over) {
-                if (!valid(e)) continue;
+                if (!initial && !valid(e)) continue;
                 if (e.cost <= tauCur) heap.push_back(e);
                 else over[w++] = e;
             }
@@ -644,19 +744,20 @@ struct Part {
             if (!valid(e)) continue;
             uint32_t u, v; double x[3], c;
             if (!plan(e.a, e.b, u, v, x, c)) continue;
-            int r = collapse(u, v, x);
+            int r = collapse(u, v, x, batch == 0 ? &budget : nullptr);
+            if (r < 0) break;
             if (!r) continue;
             removed += r;
             pending += r;
-            if (pending >= batch) {
-                stop = budget.fetch_sub(pending, std::memory_order_relaxed) - pending <= 0;
+            if (pending >= (batch ? batch : 128)) {
+                if (batch) stop = budget.fetch_sub(pending, std::memory_order_relaxed) - pending <= 0;
                 gRemoved.fetch_add(pending, std::memory_order_relaxed);
                 stop = stop || gCancel.load(std::memory_order_relaxed);
                 pending = 0;
             }
         }
         if (pending) {
-            budget.fetch_sub(pending, std::memory_order_relaxed);
+            if (batch) budget.fetch_sub(pending, std::memory_order_relaxed);
             gRemoved.fetch_add(pending, std::memory_order_relaxed);
         }
         if (heap.size() > 4 * (alive * 3 / 2) + 1024) {  // 过期条目太多时清理
@@ -666,6 +767,40 @@ struct Part {
         return removed;
     }
 };
+
+// 复用顶点-面索引遍历连通分量。只保存宽度优先搜索的前沿和头 64 个顶点，
+// 避免按模型总顶点数再分配一份并查集。单独的小模型仍可减面。
+inline void lockSmallParts(Ctx& g, const std::vector<uint32_t>& start, const Buf<uint32_t>& list) {
+    constexpr uint8_t seen = 128;
+    std::deque<uint32_t> todo;
+    uint32_t small[64];
+    size_t used = 0;
+    for (size_t v = 0; v < g.nv(); v++) used += start[v + 1] != start[v];
+    for (size_t v = 0; v < g.nv(); v++) {
+        if ((g.fl[v] & seen) || start[v + 1] == start[v]) continue;
+        size_t count = 0;
+        g.fl[v] |= seen;
+        todo.push_back(uint32_t(v));
+        while (!todo.empty()) {
+            if ((count & 65535) == 0 && gCancel.load(std::memory_order_relaxed)) throw Cancelled();
+            uint32_t u = todo.front();
+            todo.pop_front();
+            if (count < 64) small[count] = u;
+            count++;
+            for (size_t i = start[u]; i < start[u + 1]; i++) {
+                for (int j = 0; j < 3; j++) {
+                    uint32_t w = g.T[size_t(list[i]) * 3 + j];
+                    if (g.fl[w] & seen) continue;
+                    g.fl[w] |= seen;
+                    todo.push_back(w);
+                }
+            }
+        }
+        if (count <= 64 && count < used)
+            for (size_t i = 0; i < count; i++) g.fl[small[i]] |= PERMLOCK;
+    }
+    for (auto& f : g.fl) f &= ~seen;
+}
 
 template <class MeshRef>
 inline Ctx makeCtxImpl(MeshRef&& m, const DecimateOptions& o, int threads) {
@@ -712,6 +847,8 @@ inline Ctx makeCtxImpl(MeshRef&& m, const DecimateOptions& o, int threads) {
     }
     g.Q.resize(nv);   // 下面的并行循环会写满
     g.fl.resize(nv);
+    if (o.maxError > 0) g.travel.assign(nv, 0);
+    const int features = o.features();
     bool groups = o.groupWeight > 0 && !g.G.empty();
     bool colorEdge = o.colorEdge > 0 && !g.Col.empty();
     bool hasUV = !g.UV.empty();
@@ -737,6 +874,8 @@ inline Ctx makeCtxImpl(MeshRef&& m, const DecimateOptions& o, int threads) {
             return &g.UV[size_t(t) * 6 + k * 2];
         };
         float charts[4][2];
+        double normalSum[3] = {}, totalArea2 = 0;
+        int creases = 0;
         int nCharts = 0;
         for (uint32_t i = start[v]; i < start[v + 1]; i++) {
             uint32_t t = list[i];
@@ -746,6 +885,10 @@ inline Ctx makeCtxImpl(MeshRef&& m, const DecimateOptions& o, int threads) {
             if (len > 0) {
                 double nn[3] = {n[0] / len, n[1] / len, n[2] / len};
                 q.addPlane0(nn[0], nn[1], nn[2], len * 0.5);
+                if (features & 1) {
+                    for (int k = 0; k < 3; k++) normalSum[k] += n[k];
+                    totalArea2 += len;
+                }
             }
             if (hasUV && nCharts < 4) {
                 const float* cu = uvAt(t, uint32_t(v));
@@ -756,6 +899,16 @@ inline Ctx makeCtxImpl(MeshRef&& m, const DecimateOptions& o, int threads) {
             for (int k = 0; k < 3; k++) if (g.T[t * 3 + k] != v) ep[ne++] = {g.T[t * 3 + k], t};
         }
         std::sort(ep, ep + ne, [](const E& x, const E& y) { return x.w < y.w; });
+        auto dot = [](const double* a, const double* b) {
+            return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        };
+        if ((features & 1) && totalArea2 > 0) {
+            // 用面积加权的法线方差提高高曲率区域的平面权重（最多 4 倍），
+            // 保留沿平面、柱面母线滑动的自由度。
+            double var = 1.0 - dot(normalSum, normalSum) / (totalArea2 * totalArea2);
+            double w = 1 + std::clamp(50.0 * var, 0.0, 3.0);
+            q.xx *= w; q.xy *= w; q.xz *= w; q.yy *= w; q.yz *= w; q.zz *= w;
+        }
         const float* pv = P + v * 3;
         auto edgePlane = [&](uint32_t w, uint32_t t, double weight) {
             const float* pw = P + size_t(w) * 3;
@@ -780,6 +933,22 @@ inline Ctx makeCtxImpl(MeshRef&& m, const DecimateOptions& o, int threads) {
             if (j - i == 1) { f |= BORDER; edgePlane(ep[i].w, ep[i].t, o.borderWeight); }
             else if (j - i > 2) f |= PERMLOCK;
             else {
+                if (features & 6) {
+                    double a[3], b[3];
+                    tnorm(ep[i].t, a);
+                    tnorm(ep[i + 1].t, b);
+                    double denom = std::sqrt(dot(a, a) * dot(b, b));
+                    if (denom > 0) {
+                        double cosine = dot(a, b) / denom;
+                        if ((features & 2) && cosine <= 0.7071067811865476) {
+                            creases++;
+                            edgePlane(ep[i].w, ep[i].t, 30.0);
+                            edgePlane(ep[i].w, ep[i + 1].t, 30.0);
+                        }
+                        // 薄片的急折返边（≥120°）；不把二面角解释成实际壁厚。
+                        if ((features & 4) && cosine <= -0.5) f |= PERMLOCK;
+                    }
+                }
                 if (groups && g.G[ep[i].t] != g.G[ep[i + 1].t]) {
                     edgePlane(ep[i].w, ep[i].t, o.groupWeight);
                     edgePlane(ep[i].w, ep[i + 1].t, o.groupWeight);
@@ -820,15 +989,18 @@ inline Ctx makeCtxImpl(MeshRef&& m, const DecimateOptions& o, int threads) {
             i = j;
         }
         if ((f & BORDER) && (f & UVSEAM)) f |= UVPIN;
+        if ((features & 4) && (f & BORDER)) f |= PERMLOCK;
+        if (creases == 1 || creases >= 3) f |= PERMLOCK;
         g.Q[v] = q.toFloat();
         g.fl[v] = f;
     });
+    if (features & 8) lockSmallParts(g, start, list);
     return g;
 }
 
 // 选格子大小，使非空格子数接近 want（用三角形重心的抽样估计）
 inline double pickCell(const Ctx& g, const float* lo, const float* hi, size_t want) {
-    // 抽样数随块数走（每块约 40 个点就估得准），二分 40 次都要排序，抽太多是小模型的主要固定开销
+    // 抽样数随块数走（每块约 40 个点就估得准），二分估算每轮都要去重，抽太多是小模型的主要固定开销
     size_t nt = g.nt(), step = std::max<size_t>(1, nt / std::clamp<size_t>(want * 40, 20000, 200000));
     std::vector<float> cs;
     for (size_t t = 0; t < nt; t += step)
@@ -836,7 +1008,10 @@ inline double pickCell(const Ctx& g, const float* lo, const float* hi, size_t wa
             cs.push_back((g.P[g.T[t * 3] * 3 + j] + g.P[g.T[t * 3 + 1] * 3 + j] + g.P[g.T[t * 3 + 2] * 3 + j]) / 3);
     double ext = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-20f});
     double a = ext / 2000, b = ext * 1.01;
-    std::vector<uint64_t> keys;
+    // 只需要判断去重后的格子数是否超过 want。小型开放寻址表，超过就提前结束。
+    size_t slots = 8;
+    while (slots < 2 * std::min(want + 1, cs.size() / 3)) slots <<= 1;
+    std::vector<uint64_t> keys(slots);
     auto cellIdx = [](double v) -> uint64_t {
         if (!std::isfinite(v) || v <= 0.0) return 0;
         if (v >= 2097151.0) return 2097151u;
@@ -844,17 +1019,64 @@ inline double pickCell(const Ctx& g, const float* lo, const float* hi, size_t wa
     };
     for (int it = 0; it < 40; it++) {
         double c = std::sqrt(a * b);
-        keys.clear();
+        std::fill(keys.begin(), keys.end(), UINT64_MAX);
+        size_t cnt = 0;
         for (size_t i = 0; i < cs.size(); i += 3) {
             uint64_t ix = cellIdx((cs[i] - lo[0]) / c), iy = cellIdx((cs[i + 1] - lo[1]) / c), iz = cellIdx((cs[i + 2] - lo[2]) / c);
-            keys.push_back(ix << 42 | iy << 21 | iz);
+            uint64_t key = ix << 42 | iy << 21 | iz;
+            uint64_t hash = (key ^ (key >> 29)) * 0x9e3779b97f4a7c15ULL;
+            size_t at = (hash ^ (hash >> 32)) & (slots - 1);
+            while (keys[at] != UINT64_MAX && keys[at] != key) at = (at + 1) & (slots - 1);
+            if (keys[at] == UINT64_MAX) {
+                keys[at] = key;
+                if (++cnt > want) break;
+            }
         }
-        std::sort(keys.begin(), keys.end());
-        size_t cnt = std::unique(keys.begin(), keys.end()) - keys.begin();
         if (cnt > want) a = c; else b = c;
         if (b / a < 1.02) break;
     }
     return std::sqrt(a * b);
+}
+
+// 仅细分远超预期的密集区域。采样只决定是否细分；格号仍逐面计算，之后统一重算接缝。
+// 每个热点最多 4³ 个子格，位图去掉空格，避免对大片稀疏区域增加分块成本。
+inline size_t refineHotCells(const Ctx& g, Buf<uint32_t>& ids, size_t& count, size_t want,
+                             const float* lo, double off, double cell, int threads) {
+    const size_t nt = g.nt();
+    if (nt < 1000000 || want < 8 || count < 2) return 0;
+    constexpr size_t stride = 41;
+    std::vector<uint32_t> samples(count, 0);
+    for (size_t t = 0; t < nt; t += stride) ++samples[ids[t]];
+    size_t limit = std::max<size_t>(96000, 8 * (nt / want));
+    size_t hot = 0;
+    for (auto& s : samples) s = size_t(s) * stride > limit ? uint32_t(hot++) : UINT32_MAX;
+    if (!hot) return 0;
+    std::vector<uint64_t> used(hot, 0);
+    parallelFor(nt, threads, 65536, [&](size_t t) {
+        uint32_t h = samples[ids[t]];
+        if (h == UINT32_MAX) return;
+        uint32_t sub = 0;
+        for (int j = 0; j < 3; ++j) {
+            float ctr = (g.P[g.T[t*3]*3+j] + g.P[g.T[t*3+1]*3+j] + g.P[g.T[t*3+2]*3+j]) / 3;
+            double q = std::isfinite(ctr) ? (double(ctr) - lo[j] + off) / cell : 0.;
+            sub = (sub << 2) | std::min(3u, uint32_t((q - std::floor(q)) * 4));
+        }
+        ids[t] = uint32_t(count) + h * 64 + sub;
+        std::atomic_ref<uint64_t> bits(used[h]);
+        uint64_t bit = uint64_t(1) << sub;
+        if (!(bits.load(std::memory_order_relaxed) & bit)) bits.fetch_or(bit, std::memory_order_relaxed);
+    });
+    std::vector<uint32_t> dense(count + hot * 64);
+    size_t next = 0;
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t h = samples[i];
+        if (h == UINT32_MAX) dense[i] = uint32_t(next++);
+        else for (unsigned j = 0; j < 64; ++j)
+            if ((used[h] >> j) & 1) dense[count + h * 64 + j] = uint32_t(next++);
+    }
+    parallelFor(nt, threads, 65536, [&](size_t t) { ids[t] = dense[ids[t]]; });
+    count = next;
+    return hot;
 }
 
 template <class MeshRef>
@@ -871,6 +1093,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
     Buf<uint32_t> chunkOf, owner, tids, seamId;
     Buf<uint8_t> seam;
     int noProg = 0;
+    GpuGrid gpu;
 
     for (int pi = 0; g.nt() > target && pi < 64; pi++) {
         if (gCancel.load()) throw Cancelled();
@@ -883,7 +1106,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
         // 下面每一步都按三角形 / 顶点并行，结果和线程调度无关
         chunkOf.resize(nt);
         seam.resize(nv);
-        size_t nparts = 1, nseam = 0, nb = size_t(threads) * 4;
+        size_t nparts = 1, nseam = 0, refined = 0, nb = size_t(threads) * 4;
         float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
         if (!single) {
             std::vector<float> bb(nb * 6);
@@ -906,7 +1129,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
             }
         }
         constexpr size_t DENSE_MAX = 4 * 1024 * 1024;  // 密网格最多占 16 MiB；再稀疏就切到稀疏键映射，防离群点/细长模型爆内存
-        for (size_t want = std::max(size_t(threads) * o.chunksPerThread, nt / std::max<size_t>(o.partTris, 1)); !single;) {
+        for (size_t want = std::max(size_t(threads) * o.chunksPerThread, nt / (o.partTris ? o.partTris : 30000)); !single;) {
             double cell = pickCell(g, lo, hi, want);
             double off = (pi & 1) * 0.5 * cell;
             double ddim[3];
@@ -919,7 +1142,14 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
                 size_t ncell = size_t(dim[0]) * dim[1] * dim[2];
                 // 三角形重心所在的格子；用到的格子按格子编号顺序编成块号
                 std::vector<uint32_t> denseOf(ncell, UINT32_MAX);
-                parallelFor(nt, threads, 65536, [&](size_t t) {
+                bool onGpu = false;
+                if (o.gpu) {
+                    auto startGpu = Clock::now();
+                    onGpu = gpu.assign(g.P.data(), nv, g.T.data(), nt, lo, off, cell, dim, chunkOf.data(), denseOf.data());
+                    st.gpuCalls += onGpu;
+                    st.gpuTime += secs(startGpu);
+                }
+                if (!onGpu) parallelFor(nt, threads, 65536, [&](size_t t) {
                     int c[3];
                     for (int j = 0; j < 3; j++) {
                         float ctr = (g.P[g.T[t * 3] * 3 + j] + g.P[g.T[t * 3 + 1] * 3 + j] + g.P[g.T[t * 3 + 2] * 3 + j]) / 3;
@@ -971,6 +1201,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
                     chunkOf[t] = uint32_t(std::lower_bound(uniq.begin(), uniq.end(), triKey[t]) - uniq.begin());
                 });
             }
+            refined = refineHotCells(g, chunkOf, nparts, want, lo, off, cell, threads);
             // 接缝点：碰到两个以上块的顶点。owner 记第一个抢到的块，之后来的不是同一块就标接缝
             parallelFor(nv, threads, 65536, [&](size_t v) { owner[v] = UINT32_MAX; seam[v] = 0; });
             parallelFor(nt, threads, 65536, [&](size_t t) {
@@ -1004,6 +1235,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
             parallelFor(nv, threads, 65536, [&](size_t v) { seam[v] = 0; });
         }
         PassStat ps;
+        ps.refined = single ? 0 : refined;
         ps.fromTris = nt; ps.goal = goal; ps.parts = nparts; ps.seamVerts = nseam;
         // 按块号做计数排序（分段计数再并行填），每块里的三角形仍按编号从小到大
         std::vector<uint32_t> pstart(nparts + 1, 0);
@@ -1029,6 +1261,9 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
         std::vector<uint32_t> order(nparts);
         for (size_t i = 0; i < nparts; i++) order[i] = uint32_t(i);
         std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return pstart[a + 1] - pstart[a] > pstart[b + 1] - pstart[b]; });
+        ps.maxPart = pstart[order[0] + 1] - pstart[order[0]];
+        Buf<uint32_t>().swap(chunkOf);
+        Buf<uint32_t>().swap(owner);
         ps.cut = secs(tp);
         auto tb = Clock::now();
         if (parts.size() < nparts) parts.resize(nparts);
@@ -1043,7 +1278,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
                 }
             });
         }
-        ps.build = secs(tb);
+        Buf<uint32_t>().swap(tids);
         // 建块完成后，后续折叠与合并只需要极少数的接缝顶点（通常 < 2%）和标志；
         // 把接缝点拷到紧凑小数组后立刻释放旧全局网格 g 和切块临时数组，避免它们和折叠期的堆/池扩张、合并期新网格 h 叠在一起拉高内存峰值。
         seamId.resize(nv);
@@ -1054,6 +1289,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
         Buf<uint16_t> seamCol(hasCol ? size_t(ns) * 4 : 0);
         Buf<uint16_t> seamM(hasMask ? size_t(ns) : 0);
         Buf<Quadric> seamQ(ns);
+        Buf<double> seamTravel(o.maxError > 0 ? ns : 0);
         Buf<uint8_t> seamFl(ns);
         if (ns > 0) {
             parallelFor(nv, threads, 65536, [&](size_t v) {
@@ -1063,13 +1299,14 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
                 if (hasCol) memcpy(&seamCol[size_t(s) * 4], &g.Col[v * 4], 8);
                 if (hasMask) seamM[s] = g.M[v];
                 seamQ[s] = g.Q[v];
+                if (!seamTravel.empty()) seamTravel[s] = g.travel[v];
                 seamFl[s] = g.fl[v];
             });
         }
         g = Ctx{};
-        Buf<uint32_t>().swap(chunkOf);
-        Buf<uint32_t>().swap(owner);
-        Buf<uint32_t>().swap(tids);
+        if (gCancel.load()) throw Cancelled();
+        parallelFor(nparts, threads, 1, [&](size_t p) { parts[p].buildEdges(); });
+        ps.build = secs(tb);
 
         // ---- 一轮一轮抬阈值
         size_t cur = nt;
@@ -1080,6 +1317,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
             if (single) tau = INFINITY;
             else {
                 std::vector<float> smp;
+                smp.reserve(std::max<size_t>(65536, nparts * 16));
                 size_t per = std::max<size_t>(16, 65536 / nparts);
                 for (size_t pi2 = 0; pi2 < nparts; pi2++) {
                     const Part& p = parts[pi2];
@@ -1093,7 +1331,9 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
                 tau = std::max({double(smp[k]), tau * 1.25, 1e-30});
             }
             budget.store(int64_t(cur - goal));
-            int batch = int(std::clamp<int64_t>(int64_t(cur - goal) / (int64_t(threads) * 64), 1, 256));
+            int batch = goal == target ? 0 : int(std::clamp<int64_t>(int64_t(cur - goal) / (int64_t(threads) * 64), 1, 256));
+            // 即使预减面只比最终目标多几面，也不能让一个线程批次提前跨过最终目标。
+            if (goal - target <= size_t(threads) * (batch + 1)) batch = 0;
             std::atomic<size_t> removed{0};
             parallelFor(nparts, threads, 1, [&](size_t i) { removed += parts[i].run(tau, budget, batch); });
             if (gCancel.load()) throw Cancelled();
@@ -1119,6 +1359,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
         Ctx h;
         size_t NV = vOff[nparts], NT = tOff[nparts];
         h.P.resize(NV * 3); h.Q.resize(NV); h.fl.resize(NV); h.T.resize(NT * 3);
+        if (o.maxError > 0) h.travel.resize(NV);
         if (hasCol) h.Col.resize(NV * 4);
         if (hasMask) h.M.resize(NV);
         if (hasUV) h.UV.resize(NT * 6);
@@ -1129,6 +1370,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
                 if (hasCol) memcpy(&h.Col[s * 4], &seamCol[s * 4], 8);
                 if (hasMask) h.M[s] = seamM[s];
                 h.Q[s] = seamQ[s];
+                if (!seamTravel.empty()) h.travel[s] = seamTravel[s];
                 h.fl[s] = seamFl[s];
             });
         }
@@ -1158,6 +1400,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
                 if (P.hasCol) memcpy(&h.Col[k * 4], &P.col[i * 4], 8);
                 if (P.hasMask) h.M[k] = pv.mask;
                 h.Q[k] = pv.q;
+                if (!P.travel.empty()) h.travel[k] = P.travel[i];
                 h.fl[k] = pv.fl & (BORDER | PERMLOCK | UVSEAM | UVPIN);
                 k++;
             }
@@ -1188,6 +1431,8 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
         Buf<uint32_t>().swap(chunkOf); Buf<uint32_t>().swap(owner); Buf<uint32_t>().swap(tids); Buf<uint32_t>().swap(seamId);
         Buf<uint8_t>().swap(seam);
         Buf<Quadric>().swap(g.Q);
+        st.maxTravel = g.travel.empty() ? 0.0 : *std::max_element(g.travel.begin(), g.travel.end());
+        Buf<double>().swap(g.travel);
         Buf<uint8_t>().swap(g.fl);
     }
 
@@ -1231,6 +1476,7 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
     }
     out.G.assign(g.G.begin(), g.G.end());
     out.gozHead = std::move(gozHead);
+    if (o.gpu) st.gpuStatus = gpu.status();
     return out;
 }
 

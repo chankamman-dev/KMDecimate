@@ -460,7 +460,12 @@ def build_all(out_dir: pathlib.Path = UI_DIR, preview_dir: pathlib.Path | None =
 
 
 if __name__ == "__main__":
-    prev = pathlib.Path(r"C:\Users\61914\.gemini\antigravity\brain\4e85cb59-5bf9-45af-bfc3-fabc0edebda7\scratch\ui_preview")
-    files = build_all(UI_DIR, prev)
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Generate KM Decimate PSD buttons.")
+    parser.add_argument("--out", type=pathlib.Path, default=UI_DIR)
+    parser.add_argument("--preview", type=pathlib.Path, help="Optional folder for button PNGs")
+    args = parser.parse_args()
+    files = build_all(args.out, args.preview)
     for f in files:
         print("Generated:", f, f.stat().st_size, "bytes")

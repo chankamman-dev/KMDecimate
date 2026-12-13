@@ -45,8 +45,20 @@ def build_lang(out):
             if not line or line.startswith("#"):
                 continue
             parts = (line.split("\t") + ["", "", ""])[:4]
-            rows[int(parts[0])] = parts[1:]
+            idx = int(parts[0])
+            if idx < 0 or idx in rows:
+                raise SystemExit("语言包序号重复或为负数：%d" % idx)
+            rows[idx] = parts[1:]
     n = max(max(rows) + 1, 16)
+    with open(os.path.join(ZB, "KMDecimate.txt"), encoding="ascii") as f:
+        script = f.read()
+    for key, idx in re.findall(r'\[VarSet,kdTmp,"Zplugin:KM Decimate:([^"]+)"\]\[VarSet,kdLI,(\d+)\]\[RoutineCall,kdLabel\]', script):
+        if int(idx) not in rows or rows[int(idx)][0] != key:
+            raise SystemExit("语言包按钮与脚本不一致：%s（序号 %s）" % (key, idx))
+    if set(rows) != {int(x) for x in re.findall(r"\[VarSet,kdLI,(\d+)\]", script)}:
+        raise SystemExit("语言包词条序号与 ZScript 不一致")
+    if "[MemGetSize,kdLangMem]>=%d" % (n * (KEY + LABEL + TIP)) not in script:
+        raise SystemExit("请同步更新 ZScript 里的语言包长度检查")
     data = bytearray()
     for i in range(n):
         key, label, tip = rows.get(i, ["", "", ""])
@@ -59,18 +71,15 @@ def assemble():
     r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "zscript_lint.py"), os.path.join(ZB, "KMDecimate.txt")])
     if r.returncode:
         raise SystemExit("ZScript 检查没通过")
-    r_ui = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "build_ui.py")])
-    if r_ui.returncode:
-        raise SystemExit("UI 按钮贴图生成失败")
     d = os.path.join(DIST, "KMDecimate")
     os.makedirs(d, exist_ok=True)
+    r_ui = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "build_ui.py"), "--out", d])
+    if r_ui.returncode:
+        raise SystemExit("UI 按钮贴图生成失败")
     shutil.copy2(os.path.join(ZB, "KMDecimate.txt"), os.path.join(DIST, "KMDecimate.txt"))
     shutil.copy2(os.path.join(ROOT, "bin", "KMDecimate.exe"), d)
     shutil.copy2(os.path.join(ZB, "KMDecimate", "KMDecimate.GoZ"), d)
     shutil.copy2(os.path.join(ZB, "KMDecimate", "KMDecimate_UV.GoZ"), d)
-    for psd in os.listdir(os.path.join(ZB, "KMDecimate")):
-        if psd.lower().endswith(".psd"):
-            shutil.copy2(os.path.join(ZB, "KMDecimate", psd), d)
     zfu_cands = [
         os.environ.get("KM_ZFU", ""),
         os.environ.get("ZFU", ""),

@@ -1,11 +1,11 @@
-# KM减面大王 ZBrush 端中文词条。改完运行 py -3 tools/build_lang.py 生成 KMDecimate/lang_zh.bin。
+# KM减面大王 ZBrush 端中文词条。改完运行 py -3 tools/package.py 生成 KMDecimate/lang_zh.bin。
 # 列：序号<Tab>按钮名(消息条目留空)<Tab>中文标签(≤21 个汉字)<Tab>中文提示/消息(≤53 个汉字)
 # 序号就是 KMDecimate.txt 里 kdLI 用的编号，不要改动已有编号。
 0	Decimate	 	对当前子工具减面。开着“保留原物体”时先复制一份再减，结果在它下面，名字带 _KM 和百分比
 1	Percent	保留百分比	保留原来三角形数量的百分之几（10 = 减到十分之一）
 2	Keep Groups	保留组边界	尽量不让 polygroup 的边界变形
 3	Keep Original	保留原物体	开：原物体保留（重拓扑后隐藏它）；关：减面直接改当前子工具，重拓扑投射完删掉原物体
-4	About	 	KM减面大王 0.4.0
+4	About	 	KM减面大王 0.8.0
 5	ZRemesh Project	 	把当前状态存为历史，ZRemesher 到目标面数，自动细分，并逐级把细节投射回来
 6	Target Polys	目标多边形数	ZRemesher 的目标面数，单位千（5 = 5000），同 ZBrush 的 Target Polygons Count
 7	SDiv Levels	细分级数	0 = 自动（最高级面数最接近原模型或“目标面数”）；其他值 = 固定细分这么多级
@@ -17,7 +17,7 @@
 13			导出
 14			导入
 15			全程
-16			KM减面大王 0.4.0：多线程 QEM 减面（顶点色/遮罩/UV/批量）+ 重拓扑并投射。日志：C:\Users\Public\KMDecimate\work\log.txt
+16			KM减面大王 0.8.0：多线程减面、细节与打印预设、GPU 实验、重拓扑投射。日志：C:\Users\Public\KMDecimate\work\log.txt
 17			KM 重拓扑：ZRemesher 后
 18			 面，细分
 19			 级，最高级
@@ -67,3 +67,12 @@
 63			 个，总耗时 
 64			（已按 Esc 中止剩余任务）
 65			KM批量减面：没有可处理的子工具。
+66	Preset	预设 0标准 1细节 2打印	0 标准，1 自动保护曲率和锐边，2 全部保护并加强拓扑检查。下方开关可额外启用保护。
+67	Curvature	保护曲率	曲面转折处多留面，适合眼睑、嘴角等细节。预设 1 和 2 已启用。
+68	Sharp Edges	保护锐边	优先保护明显折角、棱线端点和交汇处。预设 1 和 2 已启用。
+69	Thin Sheets	保护薄片	锁定开放边缘和急折处，适合发片和衣边。不会检测实际壁厚。预设 2 已启用。
+70	Small Parts	保护小件	锁定不超过 64 个顶点的独立部件，适合小饰件。预设 2 已启用。
+71	Max Travel	位移上限 (GoZ)	限制顶点累计移动距离，单位为 GoZ 坐标，0 关闭。限制越小，可能保留的面越多。
+72	Memory GiB	内存预算 (GiB)	减面程序启动前估算所需内存，0 自动。超预算会提示，实际占用可能不同。
+73	GPU Test	GPU 实验	尝试在显卡上分块，不支持时自动改用 CPU。可能更慢，默认关闭。
+74	Reset Advanced	重置高级选项	恢复标准预设，关闭额外保护、位移上限与 GPU 实验，内存预算恢复自动。保留百分比等原设置不变。

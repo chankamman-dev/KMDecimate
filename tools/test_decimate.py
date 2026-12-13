@@ -456,7 +456,50 @@ def main():
               rc == 0 and 25001 not in g_job0["tags"] and 30002 not in g_job0["tags"] and "mask=0 uv=0" in jlog0,
               f"rc={rc} tags={g_job0['tags']} log={jlog0}")
 
-        # 13. lang_zh.tsv builds cleanly within fixed 64B / 160B record limits
+        # 13. New panel and its text recovery path must apply identical protection settings.
+        job = os.path.join(jdir, "job.zvr")
+        text_job = os.path.join(jdir, "job.txt")
+        dest = os.path.join(jdir, "out.GoZ")
+        def run_panel(data):
+            if os.path.exists(dest):
+                os.remove(dest)
+            with open(job, "wb") as f:
+                f.write(data)
+            rc, _ = run_cmd([KMDEC_GUI, job], {"KMDEC_TEST_NO_GPU": "1"})
+            with open(os.path.join(jdir, "log.txt"), encoding="utf-8") as f:
+                line = f.read().strip().splitlines()[-1]
+            status = open(os.path.join(jdir, "status.txt")).read()
+            return rc, line, status
+        advanced = [2, 20, 1, 0, 8, 108, 777777, 0, 1, 1, 1, 12, 0.00001, 1, 4096]
+        rc, line, status = run_panel(zvr(advanced))
+        check("advanced job, feature OR, displacement stop and CPU fallback",
+              rc == 0 and status == "1" and "preset=1 protect=15" in line and "budget_mib=4096" in line
+              and "gpu_calls=0" in line and "test disabled" in line
+              and len(parse_goz_chunks(dest)["tris"]) == 20000, line)
+        rc, line, status = run_panel(zvr(advanced[:-1] + [1]))
+        check("preflight low budget refuses before writing", rc == 2 and status == "9" and
+              "stage=preflight" in line and not os.path.exists(dest), line)
+        with open(text_job, "w", encoding="ascii") as f:
+            f.write("KMDEC1\n" + os.path.join(jdir, "in.GoZ") + "\n" + dest +
+                    "\n20\n1\n0\n8\nEND\n1\n12\n0.00001\n0\n4096\n1\n1\n19000\n")
+        rc, line, status = run_panel(b"broken")
+        check("extended job.txt preserves protections, attributes and target",
+              rc == 0 and status == "1" and "preset=1 protect=15" in line and "target=19000" in line
+              and "mask=1 uv=1" in line and "out_tris=20000" in line, line)
+        os.remove(text_job)
+        for fields in (advanced[:-1], advanced[:12] + [float("nan")] + advanced[13:]):
+            rc, line, status = run_panel(zvr(fields))
+            check("broken advanced job fails closed", rc == 2 and status == "9" and not os.path.exists(dest), line)
+        for flag, bad in (("--preset", "3"), ("--max-error", "nan"), ("--protect", "-1"), ("--gpu", "2"),
+                          ("--memory-mib", "1"), ("--threads", "0.5"), ("--max-error", "bad")):
+            rc, _ = run_cmd([KMDEC, muv_in, dest, flag, bad])
+            check("reject " + flag + " " + bad, rc != 0 and not os.path.exists(dest))
+        for nt in (1, 8):
+            rc, output = run_cmd([KMDEC, grid80k, dest, "--threads", str(nt), "--tris", "12345"])
+            check(f"target within 1 triangle on {nt} thread(s)",
+                  rc == 0 and abs(parse_timing(output).get("out_tris", 0) - 12345) <= 1, output)
+
+        # 14. lang_zh.tsv builds cleanly within fixed 64B / 160B record limits
         sys.path.insert(0, os.path.join(ROOT, "tools"))
         import package as pkg
         lang_out = os.path.join(work, "lang_zh.bin")
