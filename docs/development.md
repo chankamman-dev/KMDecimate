@@ -33,6 +33,9 @@
 # 1. 编译全部可执行文件到 bin\（静态链接，x86-64-v2 通用指令集）
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
+# 要复现 1.1 性能测试，使用下面这条命令替代上面的普通编译
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -ProfileGuided
+
 # 2. 运行离线自动化回归测试（含 ZScript 静态语法检查）
 py -3 -X utf8 tools\test_decimate.py
 foreach ($suite in 'quality','release','spatial','panel','lod','gpu') {
@@ -46,6 +49,14 @@ py -3 -X utf8 tools\package.py --install
 # 4. 生成可分发给用户的 ZIP 安装包（输出到 dist\）
 py -3 -X utf8 tools\package.py --zip
 ```
+
+### 1.1 性能构建
+
+`-ProfileGuided` 需要 PATH 中的 Python 3（命令名 `python`）以及支持 GCC PGO 的 WinLibs。脚本通过 `tools/train_worker.py` 生成小型网格，分别训练带顶点色、纯几何、包含遮罩和 UV 的任务。各次构建的计数器隔离在 `bin/profile-*`，训练不读取用户项目。命令行和插件进程链接同一个目标文件，保持 x86-64-v2 兼容。不要添加 `-ffast-math`，以免影响误差、有限数值和拓扑判断。
+
+插件成功日志新增 `version`、`setup_s` 和每遍的 `pass1`、`pass2` 等。每遍的逗号分隔字段依次为输入三角面数、目标三角面数、分块数、最大块面数、接缝顶点数、轮数、切块秒数、建堆秒数、遍内其余秒数、合并秒数。遍内其余秒数用本遍计时扣除切块和建堆估算。总核心耗时以 `decimate` 为准。
+
+参见 [同机测试记录和复现步骤](../benchmarks/2026-12-31-v1.1-i7-11700kf/README.md)。
 
 ---
 

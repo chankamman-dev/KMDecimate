@@ -1,0 +1,741 @@
+{
+  "workers": [
+    {
+      "version": "KMDecimate 1.0.0",
+      "sha256": "d0d32622bf055cd248ad732c2ffca3a3cf1eb40930d0fb0f0c5fa67f1e53f465"
+    },
+    {
+      "version": "KMDecimate 1.1.0",
+      "sha256": "bbfbd3ce3d194a712da7a360a1d1c397f086ee91b78e94be53af71e88fe0a394"
+    }
+  ],
+  "samples": 200000,
+  "results": [
+    {
+      "mesh": "small",
+      "input_sha256": "ea26c43a65421baee5fbfe57561288024f7e4195d70bfbc55db844b5de83fdd6",
+      "mask": false,
+      "args": [
+        "--percent",
+        20,
+        "--threads",
+        16,
+        "--color",
+        30,
+        "--coloredge",
+        30,
+        "--groups",
+        0,
+        "--mask",
+        10,
+        "--uv",
+        0
+      ],
+      "runs": [
+        {
+          "round": 1,
+          "build": 0,
+          "wall_s": 0.413935,
+          "load": 0.022,
+          "decimate": 0.323,
+          "save": 0.006,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 186.4,
+          "sha256": "ed6c4c37eb51ca127fd1016bec1c5d954068a8116035b57db97e5c39da316d76"
+        },
+        {
+          "round": 1,
+          "build": 1,
+          "wall_s": 0.427316,
+          "load": 0.019,
+          "decimate": 0.333,
+          "save": 0.005,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 187.2,
+          "sha256": "8b0bfddf3ac546ca250a341694c9861e66f6ff602346d48360069ea13b4c1c90"
+        },
+        {
+          "round": 2,
+          "build": 1,
+          "wall_s": 0.424452,
+          "load": 0.021,
+          "decimate": 0.329,
+          "save": 0.004,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 186.6,
+          "sha256": "2871dfe523e6035e79237b4a37aa5e111cd54cef38d2308e68fb8932bbf2046f"
+        },
+        {
+          "round": 2,
+          "build": 0,
+          "wall_s": 0.448218,
+          "load": 0.023,
+          "decimate": 0.352,
+          "save": 0.004,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 187.5,
+          "sha256": "7b7bbb889f02e39fced99c459dfa4b9a84d828925fbf749b1cc8560bd9510c50"
+        },
+        {
+          "round": 3,
+          "build": 0,
+          "wall_s": 0.470501,
+          "load": 0.025,
+          "decimate": 0.368,
+          "save": 0.005,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 188.2,
+          "sha256": "ca5ebe02791f8864d392a33436f3010d9664120f70a23f6ddd4adbfb11647719"
+        },
+        {
+          "round": 3,
+          "build": 1,
+          "wall_s": 0.44992,
+          "load": 0.023,
+          "decimate": 0.345,
+          "save": 0.004,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 186.1,
+          "sha256": "67c07184aa671aff3e8f362f927f596e1754cdb1651c9e438e56dabe5b430d36"
+        },
+        {
+          "round": 4,
+          "build": 1,
+          "wall_s": 0.404868,
+          "load": 0.022,
+          "decimate": 0.307,
+          "save": 0.004,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 186.4,
+          "sha256": "c2ca6c2a83593198d3c3efe1da81bf9898d23b6dbab701f3649f62b4885fe209"
+        },
+        {
+          "round": 4,
+          "build": 0,
+          "wall_s": 0.413377,
+          "load": 0.025,
+          "decimate": 0.323,
+          "save": 0.004,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 187.6,
+          "sha256": "5608c47fffb4764b927124bc146b2a8c2b9575010a9308607bcd3b90cc80e9e3"
+        },
+        {
+          "round": 5,
+          "build": 0,
+          "wall_s": 0.457826,
+          "load": 0.018,
+          "decimate": 0.371,
+          "save": 0.004,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 186.6,
+          "sha256": "cf4509df6ade200e8f4860eb586247da9f12c162284cbe3cb5e0277f35d7eca5"
+        },
+        {
+          "round": 5,
+          "build": 1,
+          "wall_s": 0.414195,
+          "load": 0.02,
+          "decimate": 0.317,
+          "save": 0.006,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 187.8,
+          "sha256": "cfdca20f2c7efd0b7dbe5fc598fe0dfc7f83ffe1502d554dbcf88c51c59a7d9e"
+        },
+        {
+          "round": 6,
+          "build": 1,
+          "wall_s": 0.41844,
+          "load": 0.023,
+          "decimate": 0.331,
+          "save": 0.005,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 185.6,
+          "sha256": "b37901c0aefec0673f8260c2e3c5a0207ef69f8d7e3208f4292e66c886981d59"
+        },
+        {
+          "round": 6,
+          "build": 0,
+          "wall_s": 0.450501,
+          "load": 0.02,
+          "decimate": 0.36,
+          "save": 0.006,
+          "in_tris": 1310720.0,
+          "out_tris": 262144.0,
+          "out_verts": 131072.0,
+          "passes": 3.0,
+          "peak_commit_mib": 186.8,
+          "sha256": "792cfd2bcfd066c9aa08d1942c8ee7b176bdb16fdb8fcba776110113c418c0c3"
+        }
+      ],
+      "medians": [
+        {
+          "decimate": 0.356,
+          "wall_s": 0.4493595,
+          "peak_commit_mib": 187.15
+        },
+        {
+          "decimate": 0.33,
+          "wall_s": 0.421446,
+          "peak_commit_mib": 186.5
+        }
+      ],
+      "quality": [
+        {
+          "surface": {
+            "diag": 6.55652,
+            "mean": 0.0001882796,
+            "rms": 0.0002568336,
+            "p99": 0.0007574303,
+            "hausdorff": 0.002115302
+          },
+          "rgb": {
+            "mean": 1.012,
+            "p95": 0.07,
+            "p99": 31.79,
+            "over32": 0.0099
+          }
+        },
+        {
+          "surface": {
+            "diag": 6.55652,
+            "mean": 0.0001883109,
+            "rms": 0.0002568931,
+            "p99": 0.0007576733,
+            "hausdorff": 0.002115302
+          },
+          "rgb": {
+            "mean": 1.013,
+            "p95": 0.07,
+            "p99": 31.81,
+            "over32": 0.0099
+          }
+        }
+      ],
+      "checks": {
+        "surface_rms": true,
+        "surface_p99": true,
+        "rgb_mean": true,
+        "rgb_p99": true,
+        "rgb_over32": true
+      }
+    },
+    {
+      "mesh": "large",
+      "input_sha256": "430181bbf133a22a8cd162318293ac5721b4b4ff93fe4974040082b97cbf4a87",
+      "mask": false,
+      "args": [
+        "--percent",
+        20,
+        "--threads",
+        16,
+        "--color",
+        30,
+        "--coloredge",
+        30,
+        "--groups",
+        0,
+        "--mask",
+        10,
+        "--uv",
+        0
+      ],
+      "runs": [
+        {
+          "round": 1,
+          "build": 0,
+          "wall_s": 1.529268,
+          "load": 0.082,
+          "decimate": 1.325,
+          "save": 0.014,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 746.6,
+          "sha256": "7b4ae542c7ba7a2fc341c3c4093610a4fb3ad876173733f7c1dbef01032d84ad"
+        },
+        {
+          "round": 1,
+          "build": 1,
+          "wall_s": 1.573937,
+          "load": 0.084,
+          "decimate": 1.317,
+          "save": 0.013,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 748.5,
+          "sha256": "c719066f95f90334d4a44e719fa5cd86d14a721dc715e6fb27f54d8639306de9"
+        },
+        {
+          "round": 2,
+          "build": 1,
+          "wall_s": 1.409298,
+          "load": 0.08,
+          "decimate": 1.209,
+          "save": 0.013,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 747.8,
+          "sha256": "0f18674dba17665d5e994fffcc762a3bf0634aa8c8b3c1397435da83e37f539c"
+        },
+        {
+          "round": 2,
+          "build": 0,
+          "wall_s": 1.76162,
+          "load": 0.082,
+          "decimate": 1.557,
+          "save": 0.013,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 745.6,
+          "sha256": "e51b9061d50590db6bef36f362c68a65f4b3524ec6801397dac59c6297323d9b"
+        },
+        {
+          "round": 3,
+          "build": 0,
+          "wall_s": 1.74111,
+          "load": 0.082,
+          "decimate": 1.548,
+          "save": 0.014,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 745.8,
+          "sha256": "c9f6158afacd2fa38abe8ddd4354642bca6e48fca6703e9e30ab53bf5d9ae2c5"
+        },
+        {
+          "round": 3,
+          "build": 1,
+          "wall_s": 1.448345,
+          "load": 0.082,
+          "decimate": 1.184,
+          "save": 0.013,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 747.3,
+          "sha256": "721c6230efe09970a8f18144e115d37302b06e445c20624ae86d96c107c16a78"
+        },
+        {
+          "round": 4,
+          "build": 1,
+          "wall_s": 1.385597,
+          "load": 0.084,
+          "decimate": 1.203,
+          "save": 0.013,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 746.8,
+          "sha256": "db81c6f832e20001947996ae2b8f9d57eb0464a09400e4a371a81050c518d50f"
+        },
+        {
+          "round": 4,
+          "build": 0,
+          "wall_s": 1.531213,
+          "load": 0.077,
+          "decimate": 1.338,
+          "save": 0.014,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 747.6,
+          "sha256": "8e2a9ee8f2ded0b161ece3a1848937992b31d7e40c0e301bb79387914efe36a8"
+        },
+        {
+          "round": 5,
+          "build": 0,
+          "wall_s": 1.62908,
+          "load": 0.088,
+          "decimate": 1.407,
+          "save": 0.015,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 745.5,
+          "sha256": "8710645b47f2045550bccb4ebc080f99679f293ee7dde48f3806f5bc3fdfd66d"
+        },
+        {
+          "round": 5,
+          "build": 1,
+          "wall_s": 1.522562,
+          "load": 0.069,
+          "decimate": 1.268,
+          "save": 0.015,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 745.0,
+          "sha256": "5b9201784c8e6adda83a04ca41edd0e46533e1a2e29aeec6d7e2392592f6c858"
+        },
+        {
+          "round": 6,
+          "build": 1,
+          "wall_s": 1.672562,
+          "load": 0.078,
+          "decimate": 1.475,
+          "save": 0.019,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 748.4,
+          "sha256": "7d4f37b562938cbfaa49f879abcece3a4eec2e64cbcf356f7f4a90a3b1a793ea"
+        },
+        {
+          "round": 6,
+          "build": 0,
+          "wall_s": 1.772757,
+          "load": 0.076,
+          "decimate": 1.59,
+          "save": 0.015,
+          "in_tris": 5242880.0,
+          "out_tris": 1048576.0,
+          "out_verts": 524288.0,
+          "passes": 3.0,
+          "peak_commit_mib": 743.2,
+          "sha256": "75768acb047b02d6bbc9e45603ca806ab779c2b90c1b8daf22c1a08dae78ab40"
+        }
+      ],
+      "medians": [
+        {
+          "decimate": 1.4775,
+          "wall_s": 1.685095,
+          "peak_commit_mib": 745.7
+        },
+        {
+          "decimate": 1.2385000000000002,
+          "wall_s": 1.4854535,
+          "peak_commit_mib": 747.55
+        }
+      ],
+      "quality": [
+        {
+          "surface": {
+            "diag": 6.55722,
+            "mean": 5.326494e-05,
+            "rms": 7.261896e-05,
+            "p99": 0.0002155628,
+            "hausdorff": 0.0005777726
+          },
+          "rgb": {
+            "mean": 0.659,
+            "p95": 0.0,
+            "p99": 17.53,
+            "over32": 0.0068
+          }
+        },
+        {
+          "surface": {
+            "diag": 6.55722,
+            "mean": 5.320911e-05,
+            "rms": 7.259022e-05,
+            "p99": 0.0002156063,
+            "hausdorff": 0.0005777726
+          },
+          "rgb": {
+            "mean": 0.657,
+            "p95": 0.0,
+            "p99": 17.37,
+            "over32": 0.0068
+          }
+        }
+      ],
+      "checks": {
+        "surface_rms": true,
+        "surface_p99": true,
+        "rgb_mean": true,
+        "rgb_p99": true,
+        "rgb_over32": true
+      }
+    },
+    {
+      "mesh": "mask",
+      "input_sha256": "1552a6f1a12e8573728da12ee23c9b2205508b6ea3cecd21c57d04e018cedf7d",
+      "mask": true,
+      "args": [
+        "--percent",
+        20,
+        "--threads",
+        16,
+        "--color",
+        30,
+        "--coloredge",
+        30,
+        "--groups",
+        0,
+        "--mask",
+        10,
+        "--uv",
+        0
+      ],
+      "runs": [
+        {
+          "round": 1,
+          "build": 0,
+          "wall_s": 4.008156,
+          "load": 0.206,
+          "decimate": 3.605,
+          "save": 0.031,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1763.3,
+          "sha256": "77ee427c716fff265cdae1cc194743b2afba7fd956e324b6495f660fc4672b50"
+        },
+        {
+          "round": 1,
+          "build": 1,
+          "wall_s": 3.451383,
+          "load": 0.168,
+          "decimate": 3.085,
+          "save": 0.029,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1761.8,
+          "sha256": "46c06a89bbf230c42cb4054809023a8677aef8677906af9c61878b767bcba641"
+        },
+        {
+          "round": 2,
+          "build": 1,
+          "wall_s": 3.386715,
+          "load": 0.166,
+          "decimate": 3.013,
+          "save": 0.027,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1758.8,
+          "sha256": "54b1d0bceaa76c0ff258c7e0c424546a3610750e8a76f8e73b880d870f762c55"
+        },
+        {
+          "round": 2,
+          "build": 0,
+          "wall_s": 3.516792,
+          "load": 0.17,
+          "decimate": 3.154,
+          "save": 0.027,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1760.6,
+          "sha256": "9c1843072580e43ea745756562838384a761c7553e334b136fdb07daab2594b8"
+        },
+        {
+          "round": 3,
+          "build": 0,
+          "wall_s": 3.978318,
+          "load": 0.17,
+          "decimate": 3.602,
+          "save": 0.03,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1760.4,
+          "sha256": "fd0222b168b8858fbf0c3ccbdaf729ca147ab853c4bc849c59395335f1b19294"
+        },
+        {
+          "round": 3,
+          "build": 1,
+          "wall_s": 3.406007,
+          "load": 0.189,
+          "decimate": 3.016,
+          "save": 0.028,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1759.9,
+          "sha256": "28f383cb5b8b46fe11096e637e34993a34583233c4a191ee9f7c2872b916141a"
+        },
+        {
+          "round": 4,
+          "build": 1,
+          "wall_s": 3.380408,
+          "load": 0.171,
+          "decimate": 3.005,
+          "save": 0.03,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1763.2,
+          "sha256": "44fff5fec3a9ad2612ea5fe8847d41dab44576b0d68421c264efc24423785838"
+        },
+        {
+          "round": 4,
+          "build": 0,
+          "wall_s": 3.902287,
+          "load": 0.166,
+          "decimate": 3.536,
+          "save": 0.029,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1760.1,
+          "sha256": "4f1861dc4244412d54aa83a1ad1a3f7179f75f50640043320681d9a637ffb49f"
+        },
+        {
+          "round": 5,
+          "build": 0,
+          "wall_s": 3.794171,
+          "load": 0.172,
+          "decimate": 3.412,
+          "save": 0.032,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1760.1,
+          "sha256": "97dffe0e705bccbe00e7ecc1069f8968271df9f4c20d50dd5df95c405bb72263"
+        },
+        {
+          "round": 5,
+          "build": 1,
+          "wall_s": 4.657252,
+          "load": 0.179,
+          "decimate": 3.404,
+          "save": 0.163,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1762.6,
+          "sha256": "5c15df99eed5d221c5b7e51136ee9e79e73952248ad8b9b785cb9811b89ca5a1"
+        },
+        {
+          "round": 6,
+          "build": 1,
+          "wall_s": 5.402268,
+          "load": 0.261,
+          "decimate": 4.871,
+          "save": 0.044,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1757.1,
+          "sha256": "433e8bcd2d7afdc9671a4c90bff331555dfad5ccfd38fc7cd021d280664c40a5"
+        },
+        {
+          "round": 6,
+          "build": 0,
+          "wall_s": 4.40985,
+          "load": 0.259,
+          "decimate": 3.877,
+          "save": 0.034,
+          "in_tris": 12582912.0,
+          "out_tris": 2516582.0,
+          "out_verts": 1258291.0,
+          "passes": 3.0,
+          "peak_commit_mib": 1756.6,
+          "sha256": "6c5d6202f5ec90aaf7f1e49a06acf50e4a0c93efc003a3c9c2872a526b98fdca"
+        }
+      ],
+      "medians": [
+        {
+          "decimate": 3.569,
+          "wall_s": 3.9403024999999996,
+          "peak_commit_mib": 1760.25
+        },
+        {
+          "decimate": 3.0505,
+          "wall_s": 3.428695,
+          "peak_commit_mib": 1760.85
+        }
+      ],
+      "quality": [
+        {
+          "surface": {
+            "diag": 6.55847,
+            "mean": 3.651034e-05,
+            "rms": 5.231539e-05,
+            "p99": 0.0001613559,
+            "hausdorff": 0.0003716924
+          },
+          "rgb": {
+            "mean": 0.451,
+            "p95": 0.0,
+            "p99": 8.86,
+            "over32": 0.0041
+          }
+        },
+        {
+          "surface": {
+            "diag": 6.55847,
+            "mean": 3.657275e-05,
+            "rms": 5.240725e-05,
+            "p99": 0.0001616072,
+            "hausdorff": 0.0003919955
+          },
+          "rgb": {
+            "mean": 0.451,
+            "p95": 0.0,
+            "p99": 8.84,
+            "over32": 0.0041
+          }
+        }
+      ],
+      "checks": {
+        "surface_rms": true,
+        "surface_p99": true,
+        "rgb_mean": true,
+        "rgb_p99": true,
+        "rgb_over32": true
+      }
+    }
+  ]
+}

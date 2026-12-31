@@ -8,6 +8,21 @@
 #include <psapi.h>
 #include <condition_variable>
 
+static constexpr char version[] = "1.1.0";
+
+// 记录各遍的主要阶段（秒）。切块和建堆已经包含在 time 内，合并单独计时。
+static std::string passLog(const DecimateStats& st) {
+    std::ostringstream out;
+    out << " version=" << version << std::fixed << std::setprecision(4) << " setup_s=" << st.setup;
+    for (size_t i = 0; i < st.passes.size(); ++i) {
+        auto& p = st.passes[i];
+        out << " pass" << (i+1) << "=" << p.fromTris << ',' << p.goal << ','
+            << p.parts << ',' << p.maxPart << ',' << p.seamVerts << ',' << p.rounds << ','
+            << p.cut << ',' << p.build << ',' << std::max(0.0, p.time - p.cut - p.build) << ',' << p.merge;
+    }
+    return out.str();
+}
+
 static double peakCommitMiB() {
     PROCESS_MEMORY_COUNTERS_EX pmc{};
     pmc.cb = sizeof pmc;
@@ -443,7 +458,7 @@ static int runJob(const std::wstring& jobPath) {
         if(row.ends_with("\r\n")) row.resize(row.size()-2);
         row+=" batch="+std::to_string(b.id)+" ordinal="+std::to_string(b.ordinal)+
              " mm_per_unit="+std::to_string(s.scale)+" wall_mm="+std::to_string(s.wall)+
-             " tolerance_mm="+std::to_string(s.surface)+result.fields()+"\r\n";
+             " tolerance_mm="+std::to_string(s.surface)+result.fields()+passLog(st)+"\r\n";
         finish("1", std::string(note) + extra, row);
         return 0;
     } catch (kmd::Cancelled&) {
@@ -477,7 +492,7 @@ int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
     setvbuf(stdout, nullptr, _IOFBF, 1 << 16);
     // 版本查询与插件的“检查更新”入口
-    if (argc == 2 && std::wstring(argv[1]) == L"--version") { printf("KMDecimate 1.0.0\n"); return 0; }
+    if (argc == 2 && std::wstring(argv[1]) == L"--version") { printf("KMDecimate %s\n", version); return 0; }
     if (argc == 2) {
         std::wstring a = argv[1];
         if (a.size() >= 10 && _wcsicmp(a.c_str() + a.size() - 10, L"update.zvr") == 0) {

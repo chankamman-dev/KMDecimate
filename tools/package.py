@@ -98,6 +98,12 @@ def assemble():
     shutil.copy2(os.path.join(ROOT, "bin", "KMDecimate.exe"), d)
     shutil.copy2(os.path.join(ZB, "KMDecimate", "KMDecimate.GoZ"), d)
     shutil.copy2(os.path.join(ZB, "KMDecimate", "KMDecimate_UV.GoZ"), d)
+    # 折叠面板的图标和横幅只在该面板使用时打包。
+    with open(os.path.join(ZB, "KMDecimate.txt"), encoding="ascii") as f:
+        panel = f.read()
+    for icon in ("km_mark.psd", "km_banner.psd"):
+        if icon in panel:
+            shutil.copy2(os.path.join(ZB, "KMDecimate", icon), d)
     zfu_cands = [
         os.environ.get("KM_ZFU", ""),
         os.environ.get("ZFU", ""),

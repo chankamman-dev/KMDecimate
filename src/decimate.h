@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <deque>
+#include <span>
 #include <thread>
 
 struct DecimateOptions {
@@ -150,7 +151,10 @@ struct QuadricD {
         for (int i = 0; i < 10; i++) p[i] += q[i];
         return *this;
     }
-    QuadricD operator+(const QuadricD& o) const { QuadricD r = *this; r += o; return r; }
+    QuadricD operator+(const QuadricD& o) const {
+        return {xx + o.xx, xy + o.xy, xz + o.xz, xw + o.xw, yy + o.yy,
+                yz + o.yz, yw + o.yw, zz + o.zz, zw + o.zw, ww + o.ww};
+    }
     QuadricD operator-(const QuadricD& o) const {
         QuadricD r = *this; double* p = &r.xx; const double* q = &o.xx;
         for (int i = 0; i < 10; i++) p[i] -= q[i];
@@ -232,8 +236,15 @@ inline void heapDown(std::vector<HeapE>& h, size_t i) {
     for (;;) {
         size_t c = i * 4 + 1;
         if (c >= n) break;
-        size_t e = std::min(c + 4, n), m = c;
-        for (size_t j = c + 1; j < e; j++) if (h[j].cost < h[m].cost) m = j;
+        // 完整的四个子节点分两对并行比较。相同代价仍取最左边的候选。
+        size_t m = c;
+        if (c + 3 < n) {
+            size_t left = h[c + 1].cost < h[c].cost ? c + 1 : c;
+            size_t right = h[c + 3].cost < h[c + 2].cost ? c + 3 : c + 2;
+            m = h[right].cost < h[left].cost ? right : left;
+        } else {
+            for (size_t j = c + 1; j < n; j++) if (h[j].cost < h[m].cost) m = j;
+        }
         if (!(h[m].cost < x.cost)) break;
         h[i] = h[m];
         i = m;
@@ -296,9 +307,18 @@ struct Part {
             over.push_back(e);
         }
     }
-    std::vector<uint32_t> Tu, Tv, Nu, tmp;
+    std::vector<uint32_t> Nu, tmp;
     std::vector<uint32_t> mark;  // nbrsOf / 连接条件用的访问标记，值是 gen
     uint32_t gen = 0;
+
+    uint32_t nextMark(uint32_t count = 1) {
+        if (gen > UINT32_MAX - count) {
+            std::fill(mark.begin(), mark.end(), 0);
+            gen = 0;
+        }
+        gen += count;
+        return gen - count + 1;
+    }
 
     void build(const Ctx& g, const uint32_t* tids, size_t m, const Buf<uint8_t>& seam, std::vector<uint64_t>& rk, std::vector<uint64_t>& rk2) {
         hasCol = !g.Col.empty();
@@ -312,24 +332,30 @@ struct Part {
         int bits = 1;
         while ((size_t(1) << bits) < g.nv()) bits++;
         radixHigh(rk, rk2, bits);
-        V.clear();
-        // 64 字节对齐的顶点是块内最大数组。用有序键精确计数，避免几何扩容的瞬时双份内存。
-        if (!rk.empty() && V.capacity() < m * 3) {
-            size_t count = 1;
-            for (size_t i = 1; i < rk.size(); ++i) count += (rk[i] >> 32) != (rk[i-1] >> 32);
-            V.reserve(count);
+        // 稳定基数排序保留了同一顶点下的原始角顺序。直接生成面邻接，
+        // 不再按三角形编号重复散写计数、填表。每点仍预留两个空位。
+        size_t n = !rk.empty();
+        for (size_t i = 1; i < rk.size(); ++i) n += (rk[i] >> 32) != (rk[i-1] >> 32);
+        if (rk.size() + n * 2 > UINT32_MAX) throw std::runtime_error("块内邻接表超出 32 位索引范围");
+        V.resize(n);
+        tri.resize(rk.size());
+        aS.resize(n); aN.resize(n); aC.resize(n);
+        pool.resize(rk.size() + n * 2);
+        size_t corner = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t gid = uint32_t(rk[corner] >> 32);
+            V[i].gid = gid;
+            size_t first = corner;
+            aS[i] = uint32_t(first + i * 2);
+            do {
+                uint32_t k = uint32_t(rk[corner]);
+                tri[k] = uint32_t(i);
+                pool[corner + i * 2] = k / 3;
+                ++corner;
+            } while (corner < rk.size() && (rk[corner] >> 32) == gid);
+            aN[i] = uint32_t(corner - first);
+            aC[i] = aN[i] + 2;
         }
-        tri.resize(m * 3);
-        for (uint64_t key : rk) {
-            uint32_t v = uint32_t(key >> 32);
-            if (V.empty() || V.back().gid != v) {
-                PartVert pv{};
-                pv.gid = v;
-                V.push_back(pv);
-            }
-            tri[uint32_t(key)] = uint32_t(V.size() - 1);
-        }
-        size_t n = V.size();
         mark.assign(n, 0); gen = 0;
         if (!g.travel.empty()) travel.resize(n); else travel.clear();
         if (hasCol) col.resize(n * 4); else col.clear();
@@ -353,14 +379,6 @@ struct Part {
         if (!g.G.empty()) { grp.resize(m); for (size_t i = 0; i < m; i++) grp[i] = g.G[tids[i]]; } else grp.clear();
         tdead.assign(m, 0);
         alive = m;
-        aN.assign(n, 0);
-        for (auto v : tri) aN[v]++;
-        aS.resize(n); aC.resize(n);
-        size_t s = 0;
-        for (size_t i = 0; i < n; i++) { aS[i] = uint32_t(s); aC[i] = aN[i] + 2; s += aC[i]; aN[i] = 0; }
-        pool.resize(s);
-        for (size_t t = 0; t < m; t++)
-            for (int k = 0; k < 3; k++) { uint32_t v = tri[t * 3 + k]; pool[aS[v] + aN[v]++] = uint32_t(t); }
     }
 
     // 在释放全局网格之后再分配候选边，避免两组大数组同时驻留。
@@ -373,37 +391,37 @@ struct Part {
         heap.reserve(n / 2);
         tauCur = -1;
         for (uint32_t a = 0; a < n; a++) {
+            if (V[a].fl & PARTSEAM) continue;
             const uint32_t* L = &pool[aS[a]];
             uint32_t deg = aN[a];
-            Nu.clear();
-            uint32_t g0 = ++gen;
+            uint32_t g0 = nextMark();
             for (uint32_t i = 0; i < deg; i++) {
                 uint32_t t = L[i];
                 for (int k = 0; k < 3; k++) {
-                    uint32_t w = tri[t * 3 + k];
-                    if (w != a && mark[w] != g0) { mark[w] = g0; Nu.push_back(w); }
+                    uint32_t b = tri[t * 3 + k];
+                    // 仅在编号小的端点枚举一次，保持三角形首次出现顺序。
+                    if (b <= a || mark[b] == g0) continue;
+                    mark[b] = g0;
+                    uint32_t u, v; double x[3], c;
+                    if (plan<true, false>(a, b, u, v, x, c)) over.push_back({float(c), a, b, 0});
                 }
-            }
-            for (uint32_t b : Nu) {
-                if (b < a) continue;
-                uint32_t u, v; double x[3], c;
-                if (plan(a, b, u, v, x, c)) over.push_back({float(c), a, b, 0});
             }
         }
     }
 
-    void trisOf(uint32_t v, std::vector<uint32_t>& out) {
-        out.clear();
+    // u 和 v 使用 pool 中互不相交的切片，只在 setAdj 扩容前读取。
+    std::span<const uint32_t> trisOf(uint32_t v) {
         uint32_t* L = &pool[aS[v]];
         uint32_t n = aN[v], w = 0;
-        for (uint32_t i = 0; i < n; i++) if (!tdead[L[i]]) { L[w++] = L[i]; out.push_back(L[i]); }
+        for (uint32_t i = 0; i < n; i++) if (!tdead[L[i]]) L[w++] = L[i];
         aN[v] = w;
+        return {L, w};
     }
 
     // v 的邻点（不重复），T 是 v 现在的三角形（trisOf 的结果）。用 mark 去重，不排序
     void nbrsOf(uint32_t v, const std::vector<uint32_t>& T, std::vector<uint32_t>& out) {
         out.clear();
-        uint32_t g = ++gen;
+        uint32_t g = nextMark();
         for (uint32_t t : T)
             for (int k = 0; k < 3; k++) {
                 uint32_t w = tri[t * 3 + k];
@@ -413,6 +431,8 @@ struct Part {
 
     void setAdj(uint32_t v, const std::vector<uint32_t>& L) {
         if (L.size() > aC[v]) {
+            if (L.size() > (UINT32_MAX - pool.size()) / 2)
+                throw std::runtime_error("块内邻接表超出 32 位索引范围");
             aS[v] = uint32_t(pool.size());
             aC[v] = uint32_t(L.size() * 2);
             pool.resize(pool.size() + aC[v]);
@@ -422,24 +442,28 @@ struct Part {
     }
 
     // 决定谁留下、新位置在哪、代价多少（以 pu 为局部原点求解）
+    // 入队只需代价，出队只需新位置。两个路径共用完全相同的求解与约束检查。
+    template<bool needCost = true, bool needPoint = true>
     bool plan(uint32_t a, uint32_t b, uint32_t& u, uint32_t& v, double x[3], double& cost) const {
         uint8_t fa = V[a].fl, fb = V[b].fl;
         bool la = (fa & (LOCKED | UVPIN)) != 0, lb = (fb & (LOCKED | UVPIN)) != 0;
         if (la && lb) return false;
         // 接缝两侧各自只看到部分邻域。禁止在这一遍折向接缝，下一遍错开网格再处理。
         if ((fa | fb) & PARTSEAM) return false;
-        if (((fa | fb) & LOCKED) && (!travel.empty() || opt->preset == 2)) return false;
         u = a; v = b;
-        if (lb) std::swap(u, v);
-        else if (!la) {
-            int pa = (fa & BORDER) ? 2 : (fa & UVSEAM) ? 1 : 0;
-            int pb = (fb & BORDER) ? 2 : (fb & UVSEAM) ? 1 : 0;
-            if (pb > pa) std::swap(u, v);
+        if (fa | fb) {
+            if (((fa | fb) & LOCKED) && (!travel.empty() || opt->preset == 2)) return false;
+            if (lb) std::swap(u, v);
+            else if (!la) {
+                int pa = (fa & BORDER) ? 2 : (fa & UVSEAM) ? 1 : 0;
+                int pb = (fb & BORDER) ? 2 : (fb & UVSEAM) ? 1 : 0;
+                if (pb > pa) std::swap(u, v);
+            }
+            if ((V[v].fl & BORDER) && !(V[u].fl & BORDER)) return false;
+            if ((V[v].fl & UVSEAM) && !(V[u].fl & UVSEAM)) return false;
         }
         const PartVert& vu = V[u];
         const PartVert& vv = V[v];
-        if ((vv.fl & BORDER) && !(vu.fl & BORDER)) return false;  // 边界点不能并进内部的锁定点
-        if ((vv.fl & UVSEAM) && !(vu.fl & UVSEAM)) return false;  // UV 接缝点不能并进非接缝点
         const float* pu = vu.p;
         const float* pv = vv.p;
         double e[3] = {double(pv[0]) - pu[0], double(pv[1]) - pu[1], double(pv[2]) - pu[2]};
@@ -449,7 +473,7 @@ struct Part {
         if (hasCol && opt->colorWeight > 0) {
             const uint16_t* cu = &col[size_t(u) * 4];
             const uint16_t* cv = &col[size_t(v) * 4];
-            for (int j = 0; j < 3; j++) {
+            if (memcmp(cu, cv, 8) != 0) for (int j = 0; j < 3; j++) {
                 double d = (double(cu[j]) - double(cv[j])) * (1.0 / 256.0);
                 dc += d * d;
             }
@@ -488,15 +512,18 @@ struct Part {
                 for (int j = 0; j < 3; j++) dx[j] = w * e[j];
             }
         }
-        x[0] = pu[0] + dx[0]; x[1] = pu[1] + dx[1]; x[2] = pu[2] + dx[2];
-        // 拓扑和距离检查须使用真正写回网格的 float32 坐标。
-        if (!travel.empty() || opt->preset == 2) for (int j = 0; j < 3; j++) x[j] = float(x[j]);
+        if constexpr (needPoint) {
+            x[0] = pu[0] + dx[0]; x[1] = pu[1] + dx[1]; x[2] = pu[2] + dx[2];
+            // 拓扑和距离检查须使用真正写回网格的 float32 坐标。
+            if (!travel.empty() || opt->preset == 2) for (int j = 0; j < 3; j++) x[j] = float(x[j]);
+        }
+        if constexpr (!needCost) return true;
         cost = std::max(0.0, q.eval(dx[0], dx[1], dx[2]));
         if (dc > 0) {
             // 颜色代价 = 权重 × 颜色差² × 边长⁴：和几何代价（面积 × 距离²）同量纲
             cost += opt->colorWeight * dc / (255.0 * 255.0) * L2 * L2;
         }
-        if (hasMask && opt->maskWeight > 0) {
+        if (hasMask && (vu.mask & vv.mask) != 65535 && opt->maskWeight > 0) {
             // ZBrush Mask16：65535 = 无遮罩，0 = 完全遮罩；遮罩越深代价越高（与几何代价同量纲 L⁴）
             double mu = double(65535 - vu.mask) * (1.0 / 65535.0);
             double mv = double(65535 - vv.mask) * (1.0 / 65535.0);
@@ -510,20 +537,19 @@ struct Part {
     }
 
     bool flipOk(uint32_t t, uint32_t mv, const double x[3]) const {
-        double p[3][3], q[3][3];
-        for (int k = 0; k < 3; k++) {
-            uint32_t i = tri[t * 3 + k];
-            const float* pi = V[i].p;
-            for (int j = 0; j < 3; j++) p[k][j] = q[k][j] = pi[j];
-            if (i == mv) for (int j = 0; j < 3; j++) q[k][j] = x[j];
-        }
-        auto nrm = [](double (*r)[3], double n[3]) {
-            double a[3] = {r[1][0] - r[0][0], r[1][1] - r[0][1], r[1][2] - r[0][2]};
-            double b[3] = {r[2][0] - r[0][0], r[2][1] - r[0][1], r[2][2] - r[0][2]};
+        // 两次叉积沿用相同的角顺序和 double 运算，不构造两个临时三角形。
+        const uint32_t* ids = tri.data() + size_t(t) * 3;
+        const float *p0 = V[ids[0]].p, *p1 = V[ids[1]].p, *p2 = V[ids[2]].p;
+        auto nrm = [](const auto* origin, const auto* u, const auto* v, double n[3]) {
+            double a[3] = {double(u[0]) - origin[0], double(u[1]) - origin[1], double(u[2]) - origin[2]};
+            double b[3] = {double(v[0]) - origin[0], double(v[1]) - origin[1], double(v[2]) - origin[2]};
             n[0] = a[1] * b[2] - a[2] * b[1]; n[1] = a[2] * b[0] - a[0] * b[2]; n[2] = a[0] * b[1] - a[1] * b[0];
         };
         double n0[3], n1[3];
-        nrm(p, n0); nrm(q, n1);
+        nrm(p0, p1, p2, n0);
+        if (ids[0] == mv) nrm(x, p1, p2, n1);
+        else if (ids[1] == mv) nrm(p0, x, p2, n1);
+        else nrm(p0, p1, x, n1);
         double l0_2 = n0[0] * n0[0] + n0[1] * n0[1] + n0[2] * n0[2];
         double l1_2 = n1[0] * n1[0] + n1[1] * n1[1] + n1[2] * n1[2];
         if (l0_2 == 0) return true;
@@ -554,11 +580,15 @@ struct Part {
         return area0 * area1 > 0.0;
     }
 
-    bool has(uint32_t t, uint32_t v) const { return tri[t * 3] == v || tri[t * 3 + 1] == v || tri[t * 3 + 2] == v; }
+    bool has(uint32_t t, uint32_t v) const {
+        const uint32_t* p = tri.data() + size_t(t) * 3;
+        return (p[0] == v) | (p[1] == v) | (p[2] == v);
+    }
 
     // 只数公共邻点不能拦住四面体折成两张重合面。检查公共边，并防止孤立三角形、
     // 耳部顶点等在删除共有面时失去最后一个代表点。
-    bool preservesLinks(uint32_t u, uint32_t v, const uint32_t sh[2], int shared) const {
+    bool preservesLinks(uint32_t u, uint32_t v, const uint32_t sh[2], int shared,
+                        std::span<const uint32_t> Tu, std::span<const uint32_t> Tv) const {
         if (Tu.size() + Tv.size() == size_t(shared * 2)) return false;
         uint32_t opp[2];
         for (int i = 0; i < shared; i++) {
@@ -577,7 +607,7 @@ struct Part {
             if (!survives) return false;
         }
         if (shared == 1) return true;
-        auto containsEdge = [&](const std::vector<uint32_t>& faces) {
+        auto containsEdge = [&](std::span<const uint32_t> faces) {
             for (uint32_t t : faces) if (has(t, opp[0]) && has(t, opp[1])) return true;
             return false;
         };
@@ -586,26 +616,28 @@ struct Part {
 
     // 把 v 并进 u，u 移到 x。返回删掉的三角形数（0 = 拒绝）
     int collapse(uint32_t u, uint32_t v, const double x[3], std::atomic<int64_t>* exact) {
-        trisOf(u, Tu);
-        trisOf(v, Tv);
+        auto Tu = trisOf(u);
+        auto Tv = trisOf(v);
         int shared = 0;
         uint32_t sh[2] = {};
         for (uint32_t t : Tv) if (has(t, u)) { if (shared < 2) sh[shared] = t; shared++; }
         if (shared == 0 || shared > 2) return 0;
         if ((V[u].fl & BORDER) && (V[v].fl & BORDER) && shared == 2) return 0;
         // 连接条件：u、v 的公共邻点数必须等于共有三角形数。先标出 u 的邻点，再数 v 的邻点里有几个被标过
-        nbrsOf(u, Tu, Nu);
-        uint32_t gu = gen, gv = ++gen;
+        // 此处只需数交集，无需生成邻点列表。连续预留两个不同的标记。
+        uint32_t gu = nextMark(2), gv = gu + 1;
+        for (uint32_t t : Tu)
+            for (int k = 0; k < 3; ++k) mark[tri[t * 3 + k]] = gu;
+        mark[u] = mark[v] = gv;
         int common = 0;
         for (uint32_t t : Tv)
             for (int k = 0; k < 3; k++) {
                 uint32_t w = tri[t * 3 + k];
-                if (w == v || w == u || mark[w] == gv) continue;
                 common += mark[w] == gu;
                 mark[w] = gv;
             }
         if (common != shared) return 0;
-        if (!preservesLinks(u, v, sh, shared)) return 0;
+        if (!preservesLinks(u, v, sh, shared, Tu, Tv)) return 0;
         double bound = 0;
         if (!travel.empty()) {
             auto moved = [&](uint32_t i) {
@@ -616,8 +648,9 @@ struct Part {
             bound = std::max(moved(u), moved(v));
             if (!(bound <= opt->maxError)) return 0;
         }
-        for (uint32_t t : Tv) if (!has(t, u) && !flipOk(t, v, x)) return 0;
-        for (uint32_t t : Tu) if (!has(t, v) && !flipOk(t, u, x)) return 0;
+        auto removedFace = [&](uint32_t t) { return t == sh[0] || (shared == 2 && t == sh[1]); };
+        for (uint32_t t : Tv) if (!removedFace(t) && !flipOk(t, v, x)) return 0;
+        for (uint32_t t : Tu) if (!removedFace(t) && !flipOk(t, u, x)) return 0;
 
         PartVert& vu = V[u];
         PartVert& vv = V[v];
@@ -671,16 +704,16 @@ struct Part {
         if (exact && exact->fetch_sub(shared, std::memory_order_relaxed) <= 0) return -1;
         // 生效
         if (!travel.empty()) travel[u] = bound;
-        if (hasCol) {
+        if (hasCol && memcmp(&col[size_t(u) * 4], &col[size_t(v) * 4], 8) != 0) {
             for (int j = 0; j < 4; j++)
                 col[size_t(u) * 4 + j] = uint16_t(std::clamp(int(std::lround(col[size_t(u) * 4 + j] * (1.0 - s) + col[size_t(v) * 4 + j] * s)), 0, 65280));
         }
-        if (hasMask) {
+        if (hasMask && vu.mask != vv.mask) {
             vu.mask = uint16_t(std::clamp(int(std::lround(vu.mask * (1.0 - s) + vv.mask * s)), 0, 65535));
         }
         tmp.clear();
         for (uint32_t t : Tv) {
-            if (has(t, u)) { tdead[t] = 1; continue; }
+            if (removedFace(t)) { tdead[t] = 1; continue; }
             int kv = cornerOf(t, v);
             tri[t * 3 + kv] = u;
             if (hasUV) {
@@ -702,7 +735,7 @@ struct Part {
             }
             tmp.push_back(t);
         }
-        setAdj(u, tmp);
+        setAdj(u, tmp);  // 可能重新分配 pool，后面不能再用 Tu / Tv。
         aN[v] = 0;
         float nx = float(x[0]), ny = float(x[1]), nz = float(x[2]);
         QuadricD qNew = vu.q.toDouble().shifted(double(nx) - pu0, double(ny) - pu1, double(nz) - pu2) +
@@ -717,7 +750,7 @@ struct Part {
         nbrsOf(u, tmp, Nu);  // tmp 正好是 u 现在的三角形
         for (uint32_t w : Nu) {
             uint32_t a, b; double y[3], c;
-            if (plan(u, w, a, b, y, c)) {
+            if (plan<true, false>(u, w, a, b, y, c)) {
                 push({float(c), u, w, vu.stamp + V[w].stamp});
             }
         }
@@ -748,7 +781,7 @@ struct Part {
             heapPop(heap);
             if (!valid(e)) continue;
             uint32_t u, v; double x[3], c;
-            if (!plan(e.a, e.b, u, v, x, c)) continue;
+            if (!plan<false, true>(e.a, e.b, u, v, x, c)) continue;
             int r = collapse(u, v, x, batch == 0 ? &budget : nullptr);
             if (r < 0) break;
             if (!r) continue;
@@ -975,7 +1008,7 @@ inline Ctx makeCtxImpl(MeshRef&& m, const DecimateOptions& o, int threads) {
                     }
                 }
             }
-            if (colorEdge) {
+            if (colorEdge && memcmp(&g.Col[v * 4], &g.Col[size_t(ep[i].w) * 4], 8) != 0) {
                 // 这条边跨颜色边界：加一个法向沿边（切平面内）的平面，点往边界方向挪就有代价
                 uint32_t w = ep[i].w;
                 double dc = 0;
@@ -1017,6 +1050,7 @@ inline double pickCell(const Ctx& g, const float* lo, const float* hi, size_t wa
     // 抽样数随块数走（每块约 40 个点就估得准），二分估算每轮都要去重，抽太多是小模型的主要固定开销
     size_t nt = g.nt(), step = std::max<size_t>(1, nt / std::clamp<size_t>(want * 40, 20000, 200000));
     std::vector<float> cs;
+    cs.reserve(3 * ((nt + step - 1) / step));
     for (size_t t = 0; t < nt; t += step)
         for (int j = 0; j < 3; j++)
             cs.push_back((g.P[g.T[t * 3] * 3 + j] + g.P[g.T[t * 3 + 1] * 3 + j] + g.P[g.T[t * 3 + 2] * 3 + j]) / 3);
@@ -1172,7 +1206,9 @@ inline Mesh decimateImpl(MeshRef&& in, const DecimateOptions& o, DecimateStats& 
                     }
                     uint32_t k = uint32_t((size_t(c[0]) * dim[1] + c[1]) * dim[2] + c[2]);
                     chunkOf[t] = k;
-                    std::atomic_ref<uint32_t>(denseOf[k]).store(0, std::memory_order_relaxed);
+                    std::atomic_ref<uint32_t> occupied(denseOf[k]);
+                    if (occupied.load(std::memory_order_relaxed) != 0)
+                        occupied.store(0, std::memory_order_relaxed);
                 });
                 nparts = 0;
                 for (auto& d : denseOf) if (d != UINT32_MAX) d = uint32_t(nparts++);

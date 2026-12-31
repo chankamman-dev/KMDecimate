@@ -11,7 +11,7 @@ import re
 import sys
 
 KNOWN = {
-    "IConfig", "IShowActions", "ISubPalette", "IButton", "ISwitch", "ISlider", "IFreeze",
+    "IConfig", "IShowActions", "IShow", "IHide", "ISubPalette", "IButton", "ISwitch", "ISlider", "IFreeze",
     "VarDef", "VarSet", "VarInc", "VarSave", "VarLoad", "If", "Loop", "LoopExit", "RoutineDef", "RoutineCall",
     "Exit", "Delay", "IGet", "ISet", "IPress", "IExists", "IGetMax", "IGetTitle", "Note", "NoteBar",
     "StrMerge", "StrLength", "StrExtract", "StrFind", "StrFromAsc", "StrToAsc", "FileExists", "FileNameResolvePath",

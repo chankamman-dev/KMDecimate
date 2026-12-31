@@ -1,4 +1,4 @@
-// KM Decimate 1.0.0 - fast multi-threaded decimation (keeps polypaint, mask, UVs, polygroups; batch decimation)
+// KM Decimate 1.1.0 - fast multi-threaded decimation (keeps polypaint, mask, UVs, polygroups; batch decimation)
 // plus ZRemesh Project: keep the current state as history, ZRemesher to a target, subdivide, project the details back
 // ZBrush 2024 / 2026, ZScript only. Install: copy KMDecimate.txt and the KMDecimate folder into ZStartup\ZPlugs64.
 // ZBrush exports the subtool as GoZ, KMDecimate\KMDecimate.exe decimates it and writes a GoZ back, ZBrush imports it.
@@ -119,7 +119,7 @@
 [VarDef,kdUpd(4),0]
 [VarSet,kdUpd(0),1]
 [VarSet,kdUpd(1),1]
-[VarSet,kdUpd(2),0]
+[VarSet,kdUpd(2),1]
 [VarSet,kdUpd(3),0]
 [If,[IExists,"Zplugin:KM Decimate:Percent"],[VarSet,kdSet(0),[IGet,"Zplugin:KM Decimate:Percent"]]]
 [If,[IExists,"Zplugin:KM Decimate:Color Detail"],[VarSet,kdSet3(1),[IGet,"Zplugin:KM Decimate:Color Detail"]]]
@@ -721,7 +721,7 @@
 			]
 		]
 		// Fast finish detection for small subtools and batches. Back off for long jobs.
-		[If,(kdNow-kdWaitStart)<0.4,[Delay,0.02],
+		[If,((kdNow-kdWaitStart)<0.4)||(kdPS==2)||((kdPS==1)&&(kdPF>=0.95)),[Delay,0.02],
 			[If,(kdNow-kdWaitStart)<2,[Delay,0.05],[Delay,0.1]]
 		]
 	]
@@ -1560,9 +1560,9 @@
 	[If,!kdBusy,[VarSet,kdSet4(0),[IGet,"Zplugin:KM Decimate:Pre Decimate"]][RoutineCall,kdSave4]]
 ,0,1]
 
-[VarSet,kdTip,"KM Decimate 1.0.0"][VarSet,kdLI,4][RoutineCall,kdTipOf]
+[VarSet,kdTip,"KM Decimate 1.1.0"][VarSet,kdLI,4][RoutineCall,kdTipOf]
 [IButton,"Zplugin:KM Decimate:About",kdTip,
-	[VarSet,kdMsg,"KM Decimate 1.0.0 - Smart batch, wall and surface checks, repair, LOD and ZRemesh Project. Log: C:\Users\Public\KMDecimate\work\log.txt"][VarSet,kdLI,16][RoutineCall,kdText]
+	[VarSet,kdMsg,"KM Decimate 1.1.0 - Smart batch, wall and surface checks, repair, LOD and ZRemesh Project. Log: C:\Users\Public\KMDecimate\work\log.txt"][VarSet,kdLI,16][RoutineCall,kdText]
 	[Note,kdMsg,,4]
 	[RoutineCall,kdSyncUI]
 ,0,0.5,,"KMDecimate\btn_about.psd",26]

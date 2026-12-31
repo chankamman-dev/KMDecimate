@@ -15,6 +15,8 @@
   <a href="#快速上手">快速上手</a> · <a href="#减面效果">效果对比</a> · <a href="#性能实测">跑分</a> · <a href="https://github.com/chankamman-dev/KMDecimate/releases/tag/v1.0.0">发行说明</a> · <a href="docs/development.md">开发文档</a>
 </p>
 
+> 本分支为 **1.1.0 性能优化版**。上方下载按钮仍指向已发布的 1.0.0。可查看 [1.1 性能与质量对照](benchmarks/2026-12-31-v1.1-i7-11700kf/README.md) 或按 [构建说明](docs/development.md) 生成 1.1 安装包。
+
 ## 减面效果
 
 **3401 万面 → 约 170 万面**　这组[旧版对照图](docs/legacy.md#视觉效果对比)从左到右依次为原模型和保留 5% 时的「颜色细节」**1、5、8、10** 档。

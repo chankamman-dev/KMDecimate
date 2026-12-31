@@ -28,7 +28,7 @@ def main(d):
         last=(d/'log.txt').read_text('utf-8').splitlines()[-1]
         assert (code,status)==((0,'1') if ok else (2,'9')), (log,last)
         return fields(last)
-    assert run_cmd([str(cli),'--version'])[1].strip()=='KMDecimate 1.0.0'
+    assert run_cmd([str(cli),'--version'])[1].strip()=='KMDecimate 1.1.0'
     a=d/'input.obj'
     out=d/'out.obj'
     write_grid_obj(a,52)

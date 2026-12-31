@@ -444,6 +444,12 @@ def main():
         g_job = parse_goz_chunks(os.path.join(jdir, "out.GoZ"))
         jlog = open(os.path.join(jdir, "log.txt"), encoding="utf-8").read().strip().splitlines()[-1]
         jnote = open(os.path.join(jdir, "note.txt"), encoding="utf-8").read()
+        metrics = dict(token.split("=", 1) for token in jlog.split() if "=" in token)
+        stages = metrics.get("pass1", "").split(",")
+        check("job.zvr records version, setup and per-pass profile",
+              metrics.get("version") == "1.1.0" and float(metrics.get("setup_s", -1)) >= 0
+              and len(stages) == 10 and int(stages[0]) == 20000
+              and all(float(value) >= 0 for value in stages), jlog)
         check("job.zvr keepMask=1 keepUV=1 preserves both chunks and logs mask=1 uv=1",
               rc == 0 and 25001 in g_job["tags"] and 30002 in g_job["tags"] and "mask=1 uv=1" in jlog and "保留了遮罩" in jnote and "保留了 UV" in jnote,
               f"rc={rc} tags={g_job['tags']} log={jlog} note={jnote}")
