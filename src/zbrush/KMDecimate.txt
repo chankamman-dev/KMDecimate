@@ -8,7 +8,7 @@
 
 [IConfig,2020]
 [IShowActions,0]
-[ISubPalette,"Zplugin:KM Decimate"]
+[ISubPalette,"Zplugin:KM Decimate",0,"KMDecimate\km_mark.psd"]
 
 // ---------------------------------------------------------------- globals
 [VarDef,kdZFU,"KMDecimate\ZFileUtils64.dll"]
@@ -277,7 +277,7 @@
 [VarDef,kdLangPath,[FileNameResolvePath,"KMDecimate\lang_zh.bin"]]
 [If,[FileExists,kdLangPath],
 	[MemCreateFromFile,kdLangMem,kdLangPath]
-	[If,[MemGetSize,kdLangMem]>=23808,[VarSet,kdLangOK,1],[MemDelete,kdLangMem]]
+	[If,[MemGetSize,kdLangMem]>=25344,[VarSet,kdLangOK,1],[MemDelete,kdLangMem]]
 ]
 
 // kdLI -> kdTip / kdMsg (keep the English default when there is no language file)
@@ -1346,6 +1346,83 @@
 ]
 
 // ---------------------------------------------------------------- interface
+// Fold state is scoped to this ZBrush session, independent of model settings.
+[If,[MemGetSize,kdFoldMem]==0,[MVarDef,kdFoldMem,3,0]]
+[RoutineDef,kdFoldGroup0,
+ [If,[MVarGet,kdFoldMem,0],
+  [If,[IExists,"Zplugin:KM Decimate:Curvature"],[IShow,"Zplugin:KM Decimate:Curvature",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Sharp Edges"],[IShow,"Zplugin:KM Decimate:Sharp Edges",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Thin Sheets"],[IShow,"Zplugin:KM Decimate:Thin Sheets",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Small Parts"],[IShow,"Zplugin:KM Decimate:Small Parts",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Max Travel"],[IShow,"Zplugin:KM Decimate:Max Travel",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Memory GiB"],[IShow,"Zplugin:KM Decimate:Memory GiB",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:GPU Test"],[IShow,"Zplugin:KM Decimate:GPU Test",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Reset Advanced"],[IShow,"Zplugin:KM Decimate:Reset Advanced",0,0]]
+  [VarSet,kdLI,94],
+  [If,[IExists,"Zplugin:KM Decimate:Curvature"],[IHide,"Zplugin:KM Decimate:Curvature",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Sharp Edges"],[IHide,"Zplugin:KM Decimate:Sharp Edges",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Thin Sheets"],[IHide,"Zplugin:KM Decimate:Thin Sheets",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Small Parts"],[IHide,"Zplugin:KM Decimate:Small Parts",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Max Travel"],[IHide,"Zplugin:KM Decimate:Max Travel",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Memory GiB"],[IHide,"Zplugin:KM Decimate:Memory GiB",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:GPU Test"],[IHide,"Zplugin:KM Decimate:GPU Test",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Reset Advanced"],[IHide,"Zplugin:KM Decimate:Reset Advanced",0,0]]
+  [VarSet,kdLI,93]
+ ]
+ [VarSet,kdTmp,"Zplugin:KM Decimate:Detail and Performance"][RoutineCall,kdLabel]
+]
+[RoutineDef,kdFoldGroup1,
+ [If,[MVarGet,kdFoldMem,1],
+  [If,[IExists,"Zplugin:KM Decimate:MM per Unit"],[IShow,"Zplugin:KM Decimate:MM per Unit",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Wall mm"],[IShow,"Zplugin:KM Decimate:Wall mm",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Surface mm"],[IShow,"Zplugin:KM Decimate:Surface mm",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Contour"],[IShow,"Zplugin:KM Decimate:Contour",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Audit Mesh"],[IShow,"Zplugin:KM Decimate:Audit Mesh",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Repair"],[IShow,"Zplugin:KM Decimate:Repair",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:LOD Levels"],[IShow,"Zplugin:KM Decimate:LOD Levels",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Batch Total"],[IShow,"Zplugin:KM Decimate:Batch Total",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Active Weight"],[IShow,"Zplugin:KM Decimate:Active Weight",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Reset Production"],[IShow,"Zplugin:KM Decimate:Reset Production",0,0]]
+  [VarSet,kdLI,96],
+  [If,[IExists,"Zplugin:KM Decimate:MM per Unit"],[IHide,"Zplugin:KM Decimate:MM per Unit",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Wall mm"],[IHide,"Zplugin:KM Decimate:Wall mm",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Surface mm"],[IHide,"Zplugin:KM Decimate:Surface mm",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Contour"],[IHide,"Zplugin:KM Decimate:Contour",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Audit Mesh"],[IHide,"Zplugin:KM Decimate:Audit Mesh",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Repair"],[IHide,"Zplugin:KM Decimate:Repair",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:LOD Levels"],[IHide,"Zplugin:KM Decimate:LOD Levels",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Batch Total"],[IHide,"Zplugin:KM Decimate:Batch Total",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Active Weight"],[IHide,"Zplugin:KM Decimate:Active Weight",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Reset Production"],[IHide,"Zplugin:KM Decimate:Reset Production",0,0]]
+  [VarSet,kdLI,95]
+ ]
+ [VarSet,kdTmp,"Zplugin:KM Decimate:Checks LOD and Batch"][RoutineCall,kdLabel]
+]
+[RoutineDef,kdFoldGroup2,
+ [If,[MVarGet,kdFoldMem,2],
+  [If,[IExists,"Zplugin:KM Decimate:Target Polys"],[IShow,"Zplugin:KM Decimate:Target Polys",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:SDiv Levels"],[IShow,"Zplugin:KM Decimate:SDiv Levels",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Target Faces"],[IShow,"Zplugin:KM Decimate:Target Faces",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Use History"],[IShow,"Zplugin:KM Decimate:Use History",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Pre Decimate"],[IShow,"Zplugin:KM Decimate:Pre Decimate",0,0]]
+  [VarSet,kdLI,98],
+  [If,[IExists,"Zplugin:KM Decimate:Target Polys"],[IHide,"Zplugin:KM Decimate:Target Polys",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:SDiv Levels"],[IHide,"Zplugin:KM Decimate:SDiv Levels",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Target Faces"],[IHide,"Zplugin:KM Decimate:Target Faces",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Use History"],[IHide,"Zplugin:KM Decimate:Use History",0,0]]
+  [If,[IExists,"Zplugin:KM Decimate:Pre Decimate"],[IHide,"Zplugin:KM Decimate:Pre Decimate",0,0]]
+  [VarSet,kdLI,97]
+ ]
+ [VarSet,kdTmp,"Zplugin:KM Decimate:Remesh Settings"][RoutineCall,kdLabel]
+]
+
+[VarSet,kdTip,"KM Decimate 1.1.0"][VarSet,kdLI,4][RoutineCall,kdTipOf]
+[IButton,"Zplugin:KM Decimate:KM Banner",kdTip,
+	[VarSet,kdMsg,"KM Decimate 1.1.0 - Smart batch, wall and surface checks, repair, LOD and ZRemesh Project. Log: C:\Users\Public\KMDecimate\work\log.txt"][VarSet,kdLI,16][RoutineCall,kdText]
+	[Note,kdMsg,,4]
+	[RoutineCall,kdSyncUI]
+,0,1,,"KMDecimate\km_banner.psd",54]
+
 [VarSet,kdTip,"Decimate the active subtool. With Keep Original on, a copy is decimated and placed below it (name ends with _KM and the percent)"][VarSet,kdLI,0][RoutineCall,kdTipOf]
 [IButton,"Zplugin:KM Decimate:Decimate",kdTip,
 	[RoutineCall,kdSyncUI]
@@ -1411,6 +1488,12 @@
 	[If,!kdBusy,[VarSet,kdAdv(0),[IGet,"Zplugin:KM Decimate:Preset"]][RoutineCall,kdSaveAdv]]
 ,0,1]
 
+[VarSet,kdTip,"Expand or collapse Detail and Performance. Settings remain active."][VarSet,kdLI,93+[MVarGet,kdFoldMem,0]][RoutineCall,kdTipOf]
+[IButton,"Zplugin:KM Decimate:Detail and Performance",kdTip,
+ [MVarSet,kdFoldMem,0,1-[MVarGet,kdFoldMem,0]]
+ [IFreeze,[RoutineCall,kdFoldGroup0]]
+,0,1]
+
 [VarSet,kdTip,"Keep more faces near changes in curvature. Also active in presets 1 and 2."][VarSet,kdLI,67][RoutineCall,kdTipOf]
 [ISwitch,"Zplugin:KM Decimate:Curvature",kdAdv(1),kdTip,
 	[If,!kdBusy,[VarSet,kdAdv(1),1-kdAdv(1)][RoutineCall,kdSaveAdv][RoutineCall,kdSyncUI]],
@@ -1464,6 +1547,12 @@
 	[RoutineCall,kdSaveAdv]
 	[RoutineCall,kdSyncUI]
 ,0,0.5]
+
+[VarSet,kdTip,"Expand or collapse Checks LOD and Batch. Settings remain active."][VarSet,kdLI,95+[MVarGet,kdFoldMem,1]][RoutineCall,kdTipOf]
+[IButton,"Zplugin:KM Decimate:Checks LOD and Batch",kdTip,
+ [MVarSet,kdFoldMem,1,1-[MVarGet,kdFoldMem,1]]
+ [IFreeze,[RoutineCall,kdFoldGroup1]]
+,0,1]
 
 [VarSet,kdTip,"Millimeters per exported GoZ unit. Set from a known length before using wall or surface thresholds."][VarSet,kdLI,75][RoutineCall,kdTipOf]
 [ISlider,"Zplugin:KM Decimate:MM per Unit",kdPro(0),0.001,0.001,10000,kdTip,
@@ -1533,6 +1622,12 @@
 	[RoutineCall,kdSyncUI]
 	[RoutineCall,kdRemesh]
 ,0,1,,"KMDecimate\btn_zremesh.psd",38]
+
+[VarSet,kdTip,"Expand or collapse Remesh Settings. Settings remain active."][VarSet,kdLI,97+[MVarGet,kdFoldMem,2]][RoutineCall,kdTipOf]
+[IButton,"Zplugin:KM Decimate:Remesh Settings",kdTip,
+ [MVarSet,kdFoldMem,2,1-[MVarGet,kdFoldMem,2]]
+ [IFreeze,[RoutineCall,kdFoldGroup2]]
+,0,1]
 
 [VarSet,kdTip,"ZRemesher target polygons in thousands (5 = 5000), like Tool:Geometry:Target Polygons Count"][VarSet,kdLI,6][RoutineCall,kdTipOf]
 [ISlider,"Zplugin:KM Decimate:Target Polys",kdSet2(0),0.1,0.1,200,kdTip,
@@ -1623,4 +1718,10 @@
 [If,[MemGetSize,kdRunM]==0,
 	[MemCreate,kdRunM,4,0],
 	[RoutineCall,kdSyncUI]
+]
+
+[IFreeze,
+ [RoutineCall,kdFoldGroup0]
+ [RoutineCall,kdFoldGroup1]
+ [RoutineCall,kdFoldGroup2]
 ]

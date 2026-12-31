@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/hero_banner.svg" width="100%" alt="KMDecimate 1.0.0 · KM 减面大王，适用于 Windows x64 上的 ZBrush 2024 / 2026" />
+  <img src="assets/hero_banner.svg" width="100%" alt="KMDecimate 1.1.0 · KM 减面大王，适用于 Windows x64 上的 ZBrush 2024 / 2026" />
 </p>
 
 <p align="center">
@@ -8,14 +8,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/chankamman-dev/KMDecimate/releases/download/v1.0.0/KMDecimate_1.0.0_20261213.zip"><img src="assets/download.svg" width="288" alt="下载 KMDecimate 1.0.0 Windows 安装包（ZIP）" /></a>
+  <a href="https://github.com/chankamman-dev/KMDecimate/releases/download/v1.1.0/KMDecimate_1.1.0_20261231.zip"><img src="assets/download.svg" width="288" alt="下载 KMDecimate 1.1.0 Windows 安装包（ZIP）" /></a>
 </p>
 
 <p align="center">
-  <a href="#快速上手">快速上手</a> · <a href="#减面效果">效果对比</a> · <a href="#性能实测">跑分</a> · <a href="https://github.com/chankamman-dev/KMDecimate/releases/tag/v1.0.0">发行说明</a> · <a href="docs/development.md">开发文档</a>
+  <a href="#快速上手">快速上手</a> · <a href="#减面效果">效果对比</a> · <a href="#性能实测">跑分</a> · <a href="https://github.com/chankamman-dev/KMDecimate/releases/tag/v1.1.0">发行说明</a> · <a href="docs/development.md">开发文档</a>
 </p>
 
-> 本分支为 **1.1.0 性能优化版**。上方下载按钮仍指向已发布的 1.0.0。可查看 [1.1 性能与质量对照](benchmarks/2026-12-31-v1.1-i7-11700kf/README.md) 或按 [构建说明](docs/development.md) 生成 1.1 安装包。
+**1.1.0 更新**　优化了邻面访问、候选边计算和建堆，保留原有几何与颜色保护规则。面板可折叠显示细节保护、精度检测和重拓扑设置。[查看实测与复现步骤](benchmarks/2026-12-31-v1.1-i7-11700kf/README.md)
 
 ## 减面效果
 
@@ -36,7 +36,7 @@
 
 ## 快速上手
 
-1. **安装**　保存工程并关闭 ZBrush。完整解压 [Windows 10 / 11 x64 安装包](https://github.com/chankamman-dev/KMDecimate/releases/download/v1.0.0/KMDecimate_1.0.0_20261213.zip)，双击 `安装.bat`，按编号选择 ZBrush 目录。升级时会自动备份旧版。
+1. **安装**　保存工程并关闭 ZBrush。完整解压 [Windows 10 / 11 x64 安装包](https://github.com/chankamman-dev/KMDecimate/releases/download/v1.1.0/KMDecimate_1.1.0_20261231.zip)，双击 `安装.bat`，按编号选择 ZBrush 目录。升级时会自动备份旧版。
 2. **试减**　启动 ZBrush，选中一个可编辑的 PolyMesh3D 子工具，打开 **Zplugin → KM Decimate**。开启「保留原物体」，把「保留百分比」设为 **10**，选择 **预设 1**，点击「减面」。
 3. **对比**　在原物体下方找到副本，切换显隐检查轮廓和细节。需要贴图时，减面前记得打开「保留 UV」，默认关闭。
 
@@ -46,7 +46,7 @@
 <details>
 <summary>安装包校验、找不到面板与卸载</summary>
 
-- 安装包未签名。请从 [GitHub Releases](https://github.com/chankamman-dev/KMDecimate/releases) 下载。1.0.0 ZIP 的 SHA-256 为 `62fb87efcaca001b6c8060585703c1cc70aea2d1c7237ad9856d02cff5d16fb4`。
+- 安装包未签名。请从 [GitHub Releases](https://github.com/chankamman-dev/KMDecimate/releases) 下载。1.1.0 ZIP 的 SHA-256 为 `2b29309d1c9f064c31aeff8d29019adda345f29644afd9c732e248b665efe99b`。
 - 手动选择 ZBrush 2026 路径时，选择包含 `ZStartup` 的资源目录。
 - 首次启动未出现面板时，先保存工程，再用 **ZScript → Load** 加载 `ZStartup\ZPlugs64\KMDecimate.txt`。这会清空画布，可从 Tool 面板重新选取模型。
 - 卸载时关闭 ZBrush，双击安装包中的 `卸载.bat`。
@@ -70,6 +70,16 @@
 > LOD 模型与缓存保存在 `C:\Users\Public\KMDecimate\work\LOD`，其他本机账户可能有读取权限。请将需要保留的模型另存到工程目录。
 
 ## 性能实测
+
+### 1.1.0 与 1.0.0
+
+**核心耗时合计减少 6.4%，含文件读写的进程耗时合计减少 5.5%。** 在 i7-11700KF 上使用 16 线程，顶点色细节设为 10 档。三组合成模型分别保留 20% 和 10%，每版每组预热后交替测试 6 次，各组取中位数后相加。计时不含 ZBrush 导出与回导。
+
+![1.0 与 1.1 核心耗时对照](benchmarks/2026-12-31-v1.1-i7-11700kf/KMDecimate-1.0-vs-1.1.png)
+
+两版的表面 RMS 误差中位数相对差异最大约 0.05%，RGB 平均误差中位数相对差异最大约 0.23%。[完整报告、局部偏差复测与数据](benchmarks/2026-12-31-v1.1-i7-11700kf/README.md)
+
+### 1.0.0 与 0.4.0
 
 **3401 万三角面，保留 5%**　与 0.4.0 相比，1.0.0 的核心用时从 **6.186 秒**降至 **4.965 秒**，峰值提交内存减少约 **1.71 GiB**。
 
